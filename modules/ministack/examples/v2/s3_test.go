@@ -23,7 +23,7 @@ const (
 	secretkey      = "b"
 	token          = "c"
 	region         = "us-east-1"
-	ministackImage = "ministackorg/ministack:1.5.45"
+	ministackImage = "ministackorg/ministack:1.5.46"
 )
 
 // awsResolverV2 {
@@ -41,7 +41,7 @@ func (*resolverV2) ResolveEndpoint(ctx context.Context, params s3.EndpointParame
 // }
 
 // awsSDKClientV2 {
-func s3Client(ctx context.Context, l *ministack.MinistackContainer) (*s3.Client, error) {
+func s3Client(ctx context.Context, l *ministack.Container) (*s3.Client, error) {
 	mappedPort, err := l.MappedPort(ctx, "4566/tcp")
 	if err != nil {
 		return nil, err

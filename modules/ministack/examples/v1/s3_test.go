@@ -23,13 +23,13 @@ const (
 	secretkey      = "b"
 	token          = "c"
 	region         = "us-east-1"
-	ministackImage = "ministackorg/ministack:1.5.45"
+	ministackImage = "ministackorg/ministack:1.5.46"
 )
 
 // awsSDKClientV1 {
 // awsSession returns a new AWS session for the given service. To retrieve the specific AWS service client, use the
 // session's client method, e.g. s3manager.NewUploader(session).
-func awsSession(ctx context.Context, l *ministack.MinistackContainer) (*session.Session, error) {
+func awsSession(ctx context.Context, l *ministack.Container) (*session.Session, error) {
 	mappedPort, err := l.MappedPort(ctx, "4566/tcp")
 	if err != nil {
 		return &session.Session{}, err

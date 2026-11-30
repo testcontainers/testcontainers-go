@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	ministackImage = "ministackorg/ministack:1.5.45"
+	ministackImage = "ministackorg/ministack:1.5.46"
 )
 
 func ExampleRun() {

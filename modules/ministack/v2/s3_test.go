@@ -13,7 +13,7 @@ import (
 // TestS3 retains the container boundary for the SDK scenarios in examples/v2.
 func TestS3(t *testing.T) {
 	ctx := context.Background()
-	ctr, err := ministack.Run(ctx, "ministackorg/ministack:1.5.45")
+	ctr, err := ministack.Run(ctx, "ministackorg/ministack:1.5.46")
 	testcontainers.CleanupContainer(t, ctr)
 	require.NoError(t, err)
 
