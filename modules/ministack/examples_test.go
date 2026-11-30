@@ -204,7 +204,17 @@ func ExampleRun_usingLambdas() {
 	}
 
 	functionURL := v.FunctionURLConfigs[0].FunctionURL
-	// replace the port with the one exposed by the container
+
+	// The URL uses the AWS-style domain (https://<url-id>.lambda-url.<region>.on.aws/),
+	// which is not routable locally. Rewrite it to the path-based ministack endpoint
+	// on the mapped port: http://<host>:<port>/_aws/lambda-url/<url-id>/
+	urlID, _, _ := strings.Cut(strings.TrimPrefix(functionURL, "https://"), ".")
+
+	host, err := ctr.Host(ctx)
+	if err != nil {
+		log.Printf("failed to get host: %s", err)
+		return
+	}
 
 	mappedPort, err := ctr.MappedPort(ctx, "4566/tcp")
 	if err != nil {
@@ -212,7 +222,7 @@ func ExampleRun_usingLambdas() {
 		return
 	}
 
-	functionURL = strings.ReplaceAll(functionURL, "4566", mappedPort.Port())
+	functionURL = fmt.Sprintf("http://%s:%s/_aws/lambda-url/%s/", host, mappedPort.Port(), urlID)
 
 	resp, err := httpClient.Post(functionURL, "application/json", bytes.NewBufferString(`{"num1": "10", "num2": "10"}`))
 	if err != nil {

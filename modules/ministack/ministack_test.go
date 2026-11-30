@@ -179,3 +179,85 @@ func TestStartV2WithNetwork(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, cli)
 }
+
+func TestResetState(t *testing.T) {
+	ctx := t.Context()
+
+	nw, err := network.New(ctx)
+	require.NoError(t, err)
+	testcontainers.CleanupNetwork(t, nw)
+
+	ministack, err := Run(
+		ctx,
+		ministackImage,
+		network.WithNetwork([]string{"ministack"}, nw),
+		testcontainers.WithEnv(map[string]string{"SERVICES": "s3,sqs"}),
+	)
+	testcontainers.CleanupContainer(t, ministack)
+	require.NoError(t, err)
+	require.NotNil(t, ministack)
+
+	// create queue
+	cli, err := testcontainers.Run(
+		ctx, "amazon/aws-cli:2.42.5",
+		network.WithNetwork([]string{"cli"}, nw),
+		testcontainers.WithEntrypoint("tail"),
+		testcontainers.WithCmd("-f", "/dev/null"),
+		testcontainers.WithEnv(map[string]string{
+			"AWS_ACCESS_KEY_ID":     "accesskey",
+			"AWS_SECRET_ACCESS_KEY": "secretkey",
+			"AWS_REGION":            "eu-west-1",
+		}),
+		testcontainers.WithWaitStrategy(wait.ForExec([]string{
+			"/usr/local/bin/aws", "sqs", "create-queue", "--queue-name", "baz", "--region", "eu-west-1",
+			"--endpoint-url", "http://ministack:4566", "--no-verify-ssl",
+		}).
+			WithStartupTimeout(time.Second*10).
+			WithExitCodeMatcher(func(exitCode int) bool {
+				return exitCode == 0
+			}).
+			WithResponseMatcher(func(r io.Reader) bool {
+				respBytes, _ := io.ReadAll(r)
+				resp := string(respBytes)
+				return strings.Contains(resp, "http://ministack:4566")
+			}),
+		),
+	)
+	testcontainers.CleanupContainer(t, cli)
+	require.NoError(t, err)
+	require.NotNil(t, cli)
+
+	// reset state
+	err = ministack.ResetState(ctx, true)
+	require.NoError(t, err)
+
+	// TODO: check queue is gone
+	cli, err = testcontainers.Run(
+		ctx, "amazon/aws-cli:2.42.5",
+		network.WithNetwork([]string{"cli"}, nw),
+		testcontainers.WithEntrypoint("tail"),
+		testcontainers.WithCmd("-f", "/dev/null"),
+		testcontainers.WithEnv(map[string]string{
+			"AWS_ACCESS_KEY_ID":     "accesskey",
+			"AWS_SECRET_ACCESS_KEY": "secretkey",
+			"AWS_REGION":            "eu-west-1",
+		}),
+		testcontainers.WithWaitStrategy(wait.ForExec([]string{
+			"/usr/local/bin/aws", "sqs", "list-queues", "--region", "eu-west-1",
+			"--endpoint-url", "http://ministack:4566", "--no-verify-ssl",
+		}).
+			WithStartupTimeout(time.Second*10).
+			WithExitCodeMatcher(func(exitCode int) bool {
+				return exitCode == 0
+			}).
+			WithResponseMatcher(func(r io.Reader) bool {
+				respBytes, _ := io.ReadAll(r)
+				resp := string(respBytes)
+				return !strings.Contains(resp, "baz")
+			}),
+		),
+	)
+	testcontainers.CleanupContainer(t, cli)
+	require.NoError(t, err)
+	require.NotNil(t, cli)
+}

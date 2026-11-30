@@ -3,6 +3,7 @@ package ministack
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -48,6 +49,36 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	}
 
 	return c, nil
+}
+
+// ResetState wipes state. If init = true, re-runs init scripts.
+func (m *Container) ResetState(ctx context.Context, init bool) error {
+	pe, err := m.PortEndpoint(ctx, "4566/tcp", "http")
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pe+`/_ministack/reset`, nil)
+	if err != nil {
+		return err
+	}
+	if init {
+		q := req.URL.Query()
+		q.Set("init", "1")
+		req.URL.RawQuery = q.Encode()
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf(`expected status 200 OK, got %s`, resp.Status)
+	}
+
+	return nil
 }
 
 // configureDockerHost returns an option that configures the docker host environment variable
