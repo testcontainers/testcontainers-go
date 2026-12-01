@@ -1,8 +1,8 @@
 package ministack
 
 import (
-	"context"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +40,7 @@ func TestSetDockerHost(t *testing.T) {
 
 			req.Env[tt.envVar] = "foo"
 
-			reason, err := setDockerHost(context.Background(), req, tt.envVar)
+			reason, err := setDockerHost(req, tt.envVar)
 			require.NoError(t, err)
 			require.Equal(t, "explicitly as environment variable", reason)
 			require.Equal(t, "foo", req.Env[tt.envVar])
@@ -56,30 +56,22 @@ func TestSetDockerHost(t *testing.T) {
 				"baaz": {"baaz0", "baaz1", "baaz2", "baaz3"},
 			}
 
-			reason, err := setDockerHost(context.Background(), req, tt.envVar)
+			reason, err := setDockerHost(req, tt.envVar)
 			require.NoError(t, err)
 			require.Equal(t, "to match last network alias on container with non-default network", reason)
 			require.Equal(t, "foo3", req.Env[tt.envVar])
 		})
 
-		t.Run("HOSTNAME_EXTERNAL matches the daemon host because there are no aliases", func(t *testing.T) {
-			dockerProvider, err := testcontainers.NewDockerProvider()
-			require.NoError(t, err)
-			defer dockerProvider.Close()
-
-			// because the daemon host could be a remote one, we need to get it from the provider
-			expectedDaemonHost, err := dockerProvider.DaemonHost(context.Background())
-			require.NoError(t, err)
-
+		t.Run("HOSTNAME_EXTERNAL is left unset because there are no aliases", func(t *testing.T) {
 			req := generateContainerRequest()
 
 			req.Networks = []string{"foo", "bar", "baaz"}
 			req.NetworkAliases = map[string][]string{}
 
-			reason, err := setDockerHost(context.Background(), req, tt.envVar)
+			reason, err := setDockerHost(req, tt.envVar)
 			require.NoError(t, err)
-			require.Equal(t, "to match host-routable address for container", reason)
-			require.Equal(t, expectedDaemonHost, req.Env[tt.envVar])
+			require.Equal(t, "host-side clients use the mapped port through Host header reflection", reason)
+			require.NotContains(t, req.Env, tt.envVar)
 		})
 	}
 }
@@ -131,6 +123,62 @@ func TestStartWithoutOverride(t *testing.T) {
 	testcontainers.CleanupContainer(t, ctr)
 	require.NoError(t, err)
 	require.NotNil(t, ctr)
+}
+
+func TestSQSQueueURLUsesMappedHostPort(t *testing.T) {
+	ctx := t.Context()
+
+	ctr, err := Run(ctx, ministackImage, testcontainers.WithEnv(map[string]string{"SERVICES": "sqs"}))
+	testcontainers.CleanupContainer(t, ctr)
+	require.NoError(t, err)
+	require.NotNil(t, ctr)
+
+	endpoint, err := ctr.PortEndpoint(ctx, "4566/tcp", "http")
+	require.NoError(t, err)
+
+	resp, err := http.Post(endpoint, "application/x-www-form-urlencoded", strings.NewReader("Action=CreateQueue&QueueName=host-port"))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "<QueueUrl>"+endpoint+"/")
+}
+
+func TestResetStateWaitsForReadyScripts(t *testing.T) {
+	ctx := t.Context()
+
+	ctr, err := Run(ctx, ministackImage, testcontainers.WithEnv(map[string]string{"SERVICES": "sqs"}))
+	testcontainers.CleanupContainer(t, ctr)
+	require.NoError(t, err)
+	require.NotNil(t, ctr)
+
+	exitCode, _, err := ctr.Exec(ctx, []string{"mkdir", "-p", "/docker-entrypoint-initaws.d/ready.d"})
+	require.NoError(t, err)
+	require.Zero(t, exitCode)
+
+	script := `#!/bin/sh
+sleep 2
+awslocal sqs create-queue --queue-name ready-queue >/dev/null
+`
+	err = ctr.CopyToContainer(ctx, []byte(script), "/docker-entrypoint-initaws.d/ready.d/01-ready.sh", 0o755)
+	require.NoError(t, err)
+
+	err = ctr.ResetState(ctx, true)
+	require.NoError(t, err)
+
+	endpoint, err := ctr.PortEndpoint(ctx, "4566/tcp", "http")
+	require.NoError(t, err)
+
+	resp, err := http.Post(endpoint, "application/x-www-form-urlencoded", strings.NewReader("Action=ListQueues"))
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "/ready-queue")
 }
 
 func TestStartV2WithNetwork(t *testing.T) {

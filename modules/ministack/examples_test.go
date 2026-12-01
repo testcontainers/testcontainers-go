@@ -156,9 +156,19 @@ func ExampleRun_usingLambdas() {
 		{"awslocal", "lambda", "wait", "function-active-v2", "--function-name", lambdaName},
 	}
 	for _, cmd := range lambdaCommands {
-		_, _, err := ctr.Exec(ctx, cmd)
+		exitCode, output, err := ctr.Exec(ctx, cmd, exec.Multiplexed())
 		if err != nil {
 			log.Printf("failed to execute command %v: %s", cmd, err)
+			return
+		}
+
+		outputBytes, err := io.ReadAll(output)
+		if err != nil {
+			log.Printf("failed to read output for command %v: %s", cmd, err)
+			return
+		}
+		if exitCode != 0 {
+			log.Printf("command %v exited with code %d: %s", cmd, exitCode, outputBytes)
 			return
 		}
 	}
@@ -167,20 +177,21 @@ func ExampleRun_usingLambdas() {
 	cmd := []string{
 		"awslocal", "lambda", "list-function-url-configs", "--function-name", lambdaName,
 	}
-	_, reader, err := ctr.Exec(ctx, cmd, exec.Multiplexed())
+	exitCode, reader, err := ctr.Exec(ctx, cmd, exec.Multiplexed())
 	if err != nil {
 		log.Printf("failed to execute command %v: %s", cmd, err)
 		return
 	}
 
-	buf := new(bytes.Buffer)
-	_, err = buf.ReadFrom(reader)
+	content, err := io.ReadAll(reader)
 	if err != nil {
-		log.Printf("failed to read from reader: %s", err)
+		log.Printf("failed to read output for command %v: %s", cmd, err)
 		return
 	}
-
-	content := buf.Bytes()
+	if exitCode != 0 {
+		log.Printf("command %v exited with code %d: %s", cmd, exitCode, content)
+		return
+	}
 
 	type FunctionURLConfig struct {
 		FunctionURLConfigs []struct {

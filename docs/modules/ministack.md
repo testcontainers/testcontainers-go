@@ -19,11 +19,11 @@ go get github.com/testcontainers/testcontainers-go/modules/ministack
 Running MiniStack as a stand-in for multiple AWS services during a test:
 
 <!--codeinclude-->
-[Creating a MiniStack container](../../modules/ministack/examples_test.go) inside_block:runMinistackContainer
+[Creating a MiniStack container](../../modules/ministack/examples_test.go) inside_block:runministackContainer
 <!--/codeinclude-->
 
 Environment variables listed in [Ministack's README](https://github.com/ministackorg/ministack#configurations) may be used to customize Ministack's configuration. 
-Use the `testcontainers.WithEnv` option when creating the `MiniStackContainer` to apply those variables.
+Use the `testcontainers.WithEnv` option when creating the `Container` to apply those variables.
 
 ## Module Reference
 
@@ -34,7 +34,7 @@ Not available until the next release <a href="https://github.com/testcontainers/
 The MiniStack module exposes one single function to create the MiniStack container, and this function receives three parameters:
 
 ```golang
-func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustomizer) (*MiniStackContainer, error)
+func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustomizer) (*Container, error)
 ```
 
 - `context.Context`, the Go context.
@@ -56,18 +56,14 @@ When starting the Ministack container, you can pass options in a variadic way to
 
 Some Ministack APIs, such as SQS, require the container to be aware of the hostname that it is accessible on - for example, for construction of queue URLs in responses.
 
-Testcontainers will inform Ministack of the best hostname automatically, using an environment variable for that:
+Testcontainers preserves an explicitly configured `MINISTACK_HOST`. Otherwise, it configures the variable only when a custom network alias is available:
 
-* The `MINISTACK_HOST` environment variable will be set to the hostname in the container request.
-
-Once the variable is set:
-
-* when running the Ministack container directly without a custom network defined, it is expected that all calls to the container will be from the test host. As such, the container address will be used (typically localhost or the address where the Docker daemon is running).
+* when running the Ministack container without a custom network alias, `MINISTACK_HOST` is left unset. Ministack can then reflect the request's `Host` header in supported hostname-sensitive responses, so SQS queue URLs returned to test-host clients use the mapped port for port `4566`.
 
 * when running the Ministack container [with a custom network defined](/features/networking/#advanced-networking), it is expected that all calls to the container will be **from other containers on that network**. `MINISTACK_HOST` will be set to the *last* network alias that has been configured for the Ministack container.
 
     <!--codeinclude-->
-    [Ministack container running with a custom network](../../modules/ministack/examples_test.go) inside_block:minitackWithNetwork
+    [Ministack container running with a custom network](../../modules/ministack/examples_test.go) inside_block:ministackWithNetwork
     <!--/codeinclude-->
 
 * Other usage scenarios, such as where the Ministack container is used from both the test host and containers on a custom network, are not automatically supported. If you have this use case, you should set `MINISTACK_HOST` manually.

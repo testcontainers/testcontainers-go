@@ -37,7 +37,7 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	moduleOpts = append(moduleOpts, opts...)
 
 	// configure the docker host after all the options have been applied
-	moduleOpts = append(moduleOpts, configureDockerHost(ctx, ministackHostEnvVar))
+	moduleOpts = append(moduleOpts, configureDockerHost(ministackHostEnvVar))
 
 	var c *Container
 	ctr, err := testcontainers.Run(ctx, img, moduleOpts...)
@@ -51,7 +51,10 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	return c, nil
 }
 
-// ResetState wipes state. If init = true, re-runs init scripts.
+// ResetState wipes state. If init is true, boot init scripts are re-run synchronously
+// and ready.d scripts are re-run in the background. In that case, ResetState waits for
+// /_ministack/ready to return 200 before returning. If init is false, no init scripts
+// are re-run and ResetState does not wait for ready.d scripts that may already be running.
 func (m *Container) ResetState(ctx context.Context, init bool) error {
 	pe, err := m.PortEndpoint(ctx, "4566/tcp", "http")
 	if err != nil {
@@ -78,22 +81,33 @@ func (m *Container) ResetState(ctx context.Context, init bool) error {
 		return fmt.Errorf(`expected status 200 OK, got %s`, resp.Status)
 	}
 
+	if init {
+		ready := wait.ForHTTP("/_ministack/ready").WithPort("4566/tcp").WithStartupTimeout(120 * time.Second)
+		if err := ready.WaitUntilReady(ctx, m); err != nil {
+			return fmt.Errorf("wait for ministack ready scripts: %w", err)
+		}
+	}
+
 	return nil
 }
 
 // configureDockerHost returns an option that configures the docker host environment variable
-func configureDockerHost(ctx context.Context, envVar string) testcontainers.CustomizeRequestOption {
+func configureDockerHost(envVar string) testcontainers.CustomizeRequestOption {
 	return func(req *testcontainers.GenericContainerRequest) error {
-		reason, err := setDockerHost(ctx, req, envVar)
+		reason, err := setDockerHost(req, envVar)
 		if err != nil {
 			return err
 		}
-		req.Logger.Printf("Setting %s to %s (%s)\n", envVar, req.Env[envVar], reason)
+		if value, ok := req.Env[envVar]; ok {
+			req.Logger.Printf("Setting %s to %s (%s)\n", envVar, value, reason)
+		} else {
+			req.Logger.Printf("Leaving %s unset (%s)\n", envVar, reason)
+		}
 		return nil
 	}
 }
 
-func setDockerHost(ctx context.Context, req *testcontainers.GenericContainerRequest, envVar string) (string, error) {
+func setDockerHost(req *testcontainers.GenericContainerRequest, envVar string) (string, error) {
 	if _, ok := req.Env[envVar]; ok {
 		return "explicitly as environment variable", nil
 	}
@@ -107,17 +121,5 @@ func setDockerHost(ctx context.Context, req *testcontainers.GenericContainerRequ
 		return "to match last network alias on container with non-default network", nil
 	}
 
-	dockerProvider, err := testcontainers.NewDockerProvider()
-	if err != nil {
-		return "", err
-	}
-	defer dockerProvider.Close()
-
-	daemonHost, err := dockerProvider.DaemonHost(ctx)
-	if err != nil {
-		return "", err
-	}
-
-	req.Env[envVar] = daemonHost
-	return "to match host-routable address for container", nil
+	return "host-side clients use the mapped port through Host header reflection", nil
 }
