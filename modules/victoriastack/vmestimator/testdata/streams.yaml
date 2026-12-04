@@ -1,0 +1,5 @@
+streams:
+  - interval: 15m
+    calculate_churn: true
+  - interval: 15m
+    group_by: ["job"]

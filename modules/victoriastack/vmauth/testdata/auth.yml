@@ -1,0 +1,4 @@
+# Users authenticated with a bearer token, proxied to the "vmsingle" backend.
+users:
+  - bearer_token: "file-token"
+    url_prefix: "http://vmsingle:8428"
