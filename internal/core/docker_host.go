@@ -30,7 +30,7 @@ var (
 	ErrTestcontainersHostNotSetInProperties = errors.New("tc.host not set in ~/.testcontainers.properties")
 )
 
-// The host cache only keeps successful results, so a failed or timed out
+// The discovery caches only keep successful results, so a failed or timed out
 // discovery is retried by the next call.
 var (
 	dockerHostCache string
@@ -39,7 +39,7 @@ var (
 
 var (
 	dockerSocketPathCache string
-	dockerSocketPathOnce  sync.Once
+	dockerSocketPathLock  sync.Mutex
 )
 
 // deprecated
@@ -131,19 +131,37 @@ func ExtractDockerHost(ctx context.Context) (string, error) {
 //
 // It panics if a Docker client cannot be created, or the Docker host cannot be discovered.
 func MustExtractDockerSocket(ctx context.Context) string {
-	runtime, err := Runtime(ctx)
+	socket, err := ExtractDockerSocket(ctx)
 	if err != nil {
 		panic(err)
 	}
-	dockerSocketPathOnce.Do(func() {
-		if runtime.DockerSocketPath != "" {
-			dockerSocketPathCache = runtime.DockerSocketPath
-			return
-		}
-		dockerSocketPathCache = extractDockerSocket(ctx)
-	})
+	return socket
+}
 
-	return dockerSocketPathCache
+// ExtractDockerSocket is like MustExtractDockerSocket, but it returns an error instead of
+// panicking. Only successful results are cached, so a failed discovery is retried by the next call.
+func ExtractDockerSocket(ctx context.Context) (string, error) {
+	runtime, err := Runtime(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	dockerSocketPathLock.Lock()
+	defer dockerSocketPathLock.Unlock()
+	if dockerSocketPathCache != "" {
+		return dockerSocketPathCache, nil
+	}
+
+	socket := runtime.DockerSocketPath
+	if socket == "" {
+		socket, err = extractDockerSocket(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
+	dockerSocketPathCache = socket
+
+	return socket, nil
 }
 
 // extractDockerHost Extracts the docker host from the different alternatives, without caching the result.
@@ -186,11 +204,11 @@ func extractDockerHost(ctx context.Context) (string, error) {
 // extractDockerSocket Extracts the docker socket from the different alternatives, without caching the result.
 // It will internally use the default Docker client, calling the internal method extractDockerSocketFromClient with it.
 // This internal method is handy for testing purposes.
-// It panics if a Docker client cannot be created, or the Docker host is not discovered.
-func extractDockerSocket(ctx context.Context) string {
+// It returns an error if a Docker client cannot be created, or the Docker host is not discovered.
+func extractDockerSocket(ctx context.Context) (string, error) {
 	cli, err := NewClient(ctx)
 	if err != nil {
-		panic(err) // a Docker client is required to get the Docker info
+		return "", err // a Docker client is required to get the Docker info
 	}
 	defer cli.Close()
 
@@ -200,8 +218,8 @@ func extractDockerSocket(ctx context.Context) string {
 // extractDockerSocketFromClient Extracts the docker socket from the different alternatives, without caching the result,
 // and receiving an instance of the Docker API client interface.
 // This internal method is handy for testing purposes, passing a mock type simulating the desired behaviour.
-// It panics if the Docker Info call errors, or the Docker host is not discovered.
-func extractDockerSocketFromClient(ctx context.Context, cli client.APIClient) string {
+// It returns an error if the Docker Info call errors, or the Docker host is not discovered.
+func extractDockerSocketFromClient(ctx context.Context, cli client.APIClient) (string, error) {
 	// check that the socket is not a tcp or unix socket
 	checkDockerSocketFn := func(socket string) string {
 		// this use case will cover the case when the docker host is a tcp socket
@@ -218,34 +236,34 @@ func extractDockerSocketFromClient(ctx context.Context, cli client.APIClient) st
 
 	tcHost, err := testcontainersHostFromProperties(ctx)
 	if err == nil {
-		return checkDockerSocketFn(tcHost)
+		return checkDockerSocketFn(tcHost), nil
 	}
 
 	testcontainersDockerSocket, err := dockerSocketOverridePath()
 	if err == nil {
-		return checkDockerSocketFn(testcontainersDockerSocket)
+		return checkDockerSocketFn(testcontainersDockerSocket), nil
 	}
 
 	info, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
-		panic(err) // Docker Info is required to get the Operating System
+		return "", err // Docker Info is required to get the Operating System
 	}
 
 	// Because Docker Desktop runs in a VM, we need to use the default docker path for rootless docker
 	if info.Info.OperatingSystem == "Docker Desktop" {
 		if IsWindows() {
-			return WindowsDockerSocketPath
+			return WindowsDockerSocketPath, nil
 		}
 
-		return DockerSocketPath
+		return DockerSocketPath, nil
 	}
 
 	dockerHost, err := extractDockerHost(ctx)
 	if err != nil {
-		panic(err) // Docker host is required to get the Docker socket
+		return "", err // Docker host is required to get the Docker socket
 	}
 
-	return checkDockerSocketFn(dockerHost)
+	return checkDockerSocketFn(dockerHost), nil
 }
 
 // isHostNotSet returns true if the error is related to the Docker host

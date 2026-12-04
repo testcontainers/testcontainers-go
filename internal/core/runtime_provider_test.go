@@ -168,7 +168,6 @@ func isolateRuntimeRegistry(t *testing.T) {
 	runtimeProviders = newRuntimeRegistry()
 	reset := func() {
 		dockerHostCache = ""
-		dockerSocketPathOnce = sync.Once{}
 		dockerSocketPathCache = ""
 		config.Reset()
 	}
