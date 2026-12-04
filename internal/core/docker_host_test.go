@@ -455,7 +455,7 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		require.Equal(t, tcpDockerSocketPath(), socket)
 	})
 
-	t.Run("TCP Docker host from a Windows client uses the engine's socket, not the client's named pipe", func(t *testing.T) {
+	t.Run("windows-tcp-host", func(t *testing.T) {
 		// emulate a Windows client: init sets DockerSocketPath from the client's default named pipe
 		t.Setenv("GOOS", "windows")
 		t.Cleanup(func() {
