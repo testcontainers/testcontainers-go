@@ -52,8 +52,6 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 	if err != nil {
 		return res, fmt.Errorf("failed to retrieve docker info: %w", err)
 	}
-	dockerInfo = res
-	dockerInfoSet = true
 
 	infoMessage := `%v - Connected to docker: 
   Server Version: %v
@@ -67,11 +65,11 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
   Test ProcessID: %s
 `
 	infoLabels := ""
-	if len(dockerInfo.Info.Labels) > 0 {
+	if len(res.Info.Labels) > 0 {
 		infoLabels = `
   Labels:`
 		var infoLabelsSb72 strings.Builder
-		for _, lb := range dockerInfo.Info.Labels {
+		for _, lb := range res.Info.Labels {
 			infoLabelsSb72.WriteString("\n    " + lb)
 		}
 		infoLabels += infoLabelsSb72.String()
@@ -79,8 +77,17 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 
 	host, err := core.ExtractDockerHost(ctx)
 	if err != nil {
-		return dockerInfo, err
+		return res, err
 	}
+	socket, err := core.ExtractDockerSocket(ctx)
+	if err != nil {
+		return res, err
+	}
+
+	// Cache the info only once the host and the socket are resolved, so a failure is retried.
+	dockerInfo = res
+	dockerInfoSet = true
+
 	log.Printf(infoMessage, packagePath,
 		dockerInfo.Info.ServerVersion,
 		c.ClientVersion(),
@@ -88,7 +95,7 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 		infoLabels,
 		internal.Version,
 		host,
-		core.MustExtractDockerSocket(ctx),
+		socket,
 		c.config.SessionID,
 		bootstrap.ProcessID(),
 	)

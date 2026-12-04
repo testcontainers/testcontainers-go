@@ -336,6 +336,41 @@ func (m mockCli) Info(context.Context, client.InfoOptions) (client.SystemInfoRes
 	}, nil
 }
 
+func TestExtractDockerHostDoesNotCacheFailures(t *testing.T) {
+	isolateRuntimeRegistry(t)
+	setupTestcontainersProperties(t, "")
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:12345")
+
+	mockCallbackCheck(t, testCallbackCheckError)
+	_, err := ExtractDockerHost(context.Background())
+	require.Error(t, err)
+
+	// the daemon recovered: the failure must not be served from the cache
+	mockCallbackCheck(t, testCallbackCheckPassing)
+	host, err := ExtractDockerHost(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "tcp://127.0.0.1:12345", host)
+}
+
+func TestExtractDockerSocketReturnsErrorWithoutCaching(t *testing.T) {
+	isolateRuntimeRegistry(t)
+	setupTestcontainersProperties(t, "")
+	t.Cleanup(resetSocketOverrideFn)
+	os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
+	mockCallbackCheck(t, testCallbackCheckPassing)
+
+	// nothing listens on the port, so the Docker info call fails
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:1")
+	_, err := ExtractDockerSocket(context.Background())
+	require.Error(t, err)
+
+	// the failure must not be served from the cache
+	t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/path/to/docker.sock")
+	socket, err := ExtractDockerSocket(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "/path/to/docker.sock", socket)
+}
+
 func TestExtractDockerSocketFromClient(t *testing.T) {
 	setupDockerHostNotFound(t)
 
@@ -346,7 +381,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 
 		setupTestcontainersProperties(t, content)
 
-		socket := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		socket, err := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		require.NoError(t, err)
 		require.Equal(t, DockerSocketPath, socket)
 	})
 
@@ -358,7 +394,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		t.Cleanup(resetSocketOverrideFn)
 		t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/path/to/docker.sock")
 
-		socket := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		socket, err := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		require.NoError(t, err)
 		require.Equal(t, DockerSocketPath, socket)
 	})
 
@@ -368,7 +405,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		t.Cleanup(resetSocketOverrideFn)
 
 		t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/path/to/docker.sock")
-		host := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		host, err := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		require.NoError(t, err)
 
 		require.Equal(t, "/path/to/docker.sock", host)
 	})
@@ -379,11 +417,13 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		t.Cleanup(resetSocketOverrideFn)
 
 		t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", DockerSocketSchema+"/path/to/docker.sock")
-		host := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		host, err := extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		require.NoError(t, err)
 		require.Equal(t, "/path/to/docker.sock", host)
 
 		t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", testRemoteHost)
-		host = extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		host, err = extractDockerSocketFromClient(context.Background(), mockCli{OS: "foo"})
+		require.NoError(t, err)
 		require.Equal(t, DockerSocketPath, host)
 	})
 
@@ -401,7 +441,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
 		t.Setenv("DOCKER_HOST", DockerSocketSchema+"/this/is/a/sample.sock")
 
-		socket := extractDockerSocketFromClient(ctx, mockCli{OS: "Docker Desktop"})
+		socket, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Docker Desktop"})
+		require.NoError(t, err)
 
 		require.Equal(t, DockerSocketPath, socket)
 	})
@@ -416,7 +457,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
 		t.Setenv("DOCKER_HOST", DockerSocketSchema+"/this/is/a/sample.sock")
 
-		socket := extractDockerSocketFromClient(ctx, mockCli{OS: "Docker Desktop"})
+		socket, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Docker Desktop"})
+		require.NoError(t, err)
 
 		require.Equal(t, WindowsDockerSocketPath, socket)
 	})
@@ -430,7 +472,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
 		t.Setenv("DOCKER_HOST", DockerSocketSchema+"/this/is/a/sample.sock")
 
-		socket := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		socket, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		require.NoError(t, err)
 
 		require.Equal(t, "/this/is/a/sample.sock", socket)
 	})
@@ -444,11 +487,13 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
 
 		t.Setenv("DOCKER_HOST", DockerSocketSchema+"/this/is/a/sample.sock")
-		socket := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		socket, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		require.NoError(t, err)
 		require.Equal(t, "/this/is/a/sample.sock", socket)
 
 		t.Setenv("DOCKER_HOST", testRemoteHost)
-		socket = extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		socket, err = extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		require.NoError(t, err)
 		require.Equal(t, DockerSocketPath, socket)
 	})
 
@@ -463,7 +508,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 		os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
 		os.Unsetenv("DOCKER_HOST")
 
-		socket := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		socket, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		require.NoError(t, err)
 
 		require.Equal(t, "/this/is/a/sample.sock", socket)
 	})
@@ -480,10 +526,8 @@ func TestExtractDockerSocketFromClient(t *testing.T) {
 
 		mockCallbackCheck(t, testCallbackCheckError)
 
-		require.Panics(t, func() {
-			// no need to check for the returned socket, as it must panic
-			_ = extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
-		})
+		_, err := extractDockerSocketFromClient(ctx, mockCli{OS: "Ubuntu"})
+		require.Error(t, err)
 	})
 }
 
