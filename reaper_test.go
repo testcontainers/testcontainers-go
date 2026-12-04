@@ -251,12 +251,14 @@ func Test_NewReaper(t *testing.T) {
 				RyukPrivileged:          true,
 				RyukConnectionTimeout:   2 * time.Minute,
 				RyukReconnectionTimeout: 20 * time.Second,
+				RyukRequestTimeout:      time.Minute,
 			},
 			expectedReaperRequest(func(req *ContainerRequest) {
 				req.Env = map[string]string{
 					"RYUK_PORT":                 "8080",
 					"RYUK_CONNECTION_TIMEOUT":   "2m0s",
 					"RYUK_RECONNECTION_TIMEOUT": "20s",
+					"RYUK_REQUEST_TIMEOUT":      "1m0s",
 				}
 			}),
 			true,
@@ -2028,13 +2030,18 @@ func Test_RyukHandshake(t *testing.T) {
 	})
 
 	t.Run("unexpected-response", func(t *testing.T) {
+		var responses atomic.Int32
 		port := serveTCP(t, func(conn net.Conn) {
 			_, _ = bufio.NewReader(conn).ReadString('\n')
-			_, _ = conn.Write([]byte("NAK\n"))
+			if _, err := conn.Write([]byte("NAK\n")); err == nil {
+				responses.Add(1)
+			}
 		})
 
 		conn, _, err := waitUntilReady(t, &strategyTarget{port: port})
-		require.ErrorContains(t, err, "unexpected reaper response")
+		// The final attempt may time out dialing after earlier responses were rejected.
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Positive(t, responses.Load(), "the reaper should have sent an unexpected response")
 		require.Nil(t, conn, "no connection should be kept")
 	})
 
