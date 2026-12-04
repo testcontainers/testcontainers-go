@@ -30,10 +30,11 @@ var (
 	ErrTestcontainersHostNotSetInProperties = errors.New("tc.host not set in ~/.testcontainers.properties")
 )
 
+// The host cache only keeps successful results, so a failed or timed out
+// discovery is retried by the next call.
 var (
-	dockerHostCache    string
-	dockerHostErrCache error
-	dockerHostOnce     sync.Once
+	dockerHostCache string
+	dockerHostLock  sync.Mutex
 )
 
 var (
@@ -98,14 +99,22 @@ func ExtractDockerHost(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dockerHostOnce.Do(func() {
-		if runtime.DockerHost != "" {
-			dockerHostCache = runtime.DockerHost
-			return
+	dockerHostLock.Lock()
+	defer dockerHostLock.Unlock()
+	if dockerHostCache != "" {
+		return dockerHostCache, nil
+	}
+
+	host := runtime.DockerHost
+	if host == "" {
+		host, err = extractDockerHost(ctx)
+		if err != nil {
+			return "", err
 		}
-		dockerHostCache, dockerHostErrCache = extractDockerHost(ctx)
-	})
-	return dockerHostCache, dockerHostErrCache
+	}
+	dockerHostCache = host
+
+	return host, nil
 }
 
 // MustExtractDockerSocket Extracts the docker socket from the different alternatives, removing the socket schema and

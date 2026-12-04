@@ -336,6 +336,22 @@ func (m mockCli) Info(context.Context, client.InfoOptions) (client.SystemInfoRes
 	}, nil
 }
 
+func TestExtractDockerHostDoesNotCacheFailures(t *testing.T) {
+	isolateRuntimeRegistry(t)
+	setupTestcontainersProperties(t, "")
+	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:12345")
+
+	mockCallbackCheck(t, testCallbackCheckError)
+	_, err := ExtractDockerHost(context.Background())
+	require.Error(t, err)
+
+	// the daemon recovered: the failure must not be served from the cache
+	mockCallbackCheck(t, testCallbackCheckPassing)
+	host, err := ExtractDockerHost(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "tcp://127.0.0.1:12345", host)
+}
+
 func TestExtractDockerSocketFromClient(t *testing.T) {
 	setupDockerHostNotFound(t)
 
