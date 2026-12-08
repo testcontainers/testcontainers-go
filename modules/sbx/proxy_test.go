@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/testcontainers/testcontainers-go"
 )
 
 func TestProxyPreservesVersionQueryBodyAndDockerError(t *testing.T) {
@@ -298,6 +302,127 @@ func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			testProxyConcurrentDuplicateName(t, blockInspection)
 		})
+	}
+}
+
+func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
+	// Docker discovery and configuration are cached process-wide.
+	if os.Getenv("TC_SBX_REUSE_CONFLICT_CHILD") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProxyPendingNameConflictCanBeReused$", "-test.v")
+		command.Env = append(os.Environ(), "TC_SBX_REUSE_CONFLICT_CHILD=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("isolated reuse check failed: %v\n%s", err, output)
+		}
+		return
+	}
+
+	f := newFakeSandbox(t)
+	createStarted := make(chan struct{})
+	createFinished := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCreate) }) }
+	var lookups atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch strings.TrimPrefix(r.URL.Path, "/v1.45") {
+		case "/_ping":
+			w.Header().Set("API-Version", "1.45")
+			_, _ = w.Write([]byte("OK"))
+		case "/info":
+			_, _ = w.Write([]byte(`{}`))
+		case "/containers/json":
+			if r.URL.Query().Get("filters") != "" && lookups.Add(1) > 1 {
+				release()
+				<-createFinished
+				_, _ = w.Write([]byte(`[{"Id":"abcdef0123456789","Names":["/reaper_session"],"Image":"testcontainers/ryuk:0.14.0","State":"running"}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[]`))
+		case "/events":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/networks":
+			_, _ = w.Write([]byte(`[{"Name":"bridge","Id":"bridge-id"}]`))
+		case "/images/testcontainers/ryuk:0.14.0/json":
+			_, _ = w.Write([]byte(`{"Config":{}}`))
+		case "/containers/reaper_session/json":
+			http.NotFound(w, r)
+		case "/containers/abcdef0123456789/json":
+			_, _ = w.Write([]byte(`{"Id":"abcdef0123456789","Name":"/reaper_session","Config":{},"State":{"Status":"running","Running":true}}`))
+		case "/containers/create":
+			f.record("docker POST /containers/create")
+			close(createStarted)
+			<-releaseCreate
+			close(createFinished)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"abcdef0123456789","Warnings":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	u, _ := url.Parse(backend.URL)
+	runtime := f.runtime(t)
+	runtime.dockerURL = u
+	proxy, err := newDockerProxy(context.Background(), runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := proxy.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(release)
+
+	t.Setenv("DOCKER_HOST", proxy.Host())
+	t.Setenv("DOCKER_API_VERSION", "1.45")
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("TESTCONTAINERS_PROVIDER", "docker")
+	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
+	provider, err := testcontainers.NewDockerProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Close() })
+
+	winnerStatus := make(chan int, 1)
+	go func() {
+		client := &http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Post("http://"+strings.TrimPrefix(proxy.Host(), "tcp://")+"/v1.45/containers/create?name=reaper_session", "application/json", strings.NewReader(`{"Image":"testcontainers/ryuk:0.14.0"}`))
+		if err != nil {
+			t.Errorf("winner create failed: %v", err)
+			winnerStatus <- 0
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		winnerStatus <- resp.StatusCode
+	}()
+	select {
+	case <-createStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the winning create")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	container, err := provider.ReuseOrCreateContainer(ctx, testcontainers.ContainerRequest{
+		Name: "reaper_session", Image: "testcontainers/ryuk:0.14.0", ExposedPorts: []string{"8080/tcp"},
+	})
+	if err != nil {
+		t.Fatalf("pending name conflict should wait for the winner: %v", err)
+	}
+	if container.GetContainerID() != "abcdef0123456789" || lookups.Load() < 2 {
+		t.Fatalf("did not reuse the winning container: id=%q lookups=%d", container.GetContainerID(), lookups.Load())
+	}
+	if status := <-winnerStatus; status != http.StatusCreated {
+		t.Fatalf("winner create: expected 201 Created, got %d", status)
 	}
 }
 

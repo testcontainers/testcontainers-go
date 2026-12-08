@@ -264,7 +264,7 @@ func (p *dockerProxyServer) prepareCreate(request *http.Request, apiPrefix strin
 		if !p.claimPendingName(containerName) {
 			return nil, &dockerStatusError{
 				status:  http.StatusConflict,
-				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use. You have to remove (or rename) that container to be able to reuse that name.", containerName),
+				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by another container being created. You have to remove (or rename) that container to be able to reuse that name.", containerName),
 			}
 		}
 		releaseName = func() { p.releasePendingName(containerName) }
