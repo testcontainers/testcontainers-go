@@ -2,6 +2,7 @@ package testcontainers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -29,6 +30,9 @@ var (
 	dockerInfoSet  bool
 	dockerInfoLock sync.Mutex
 )
+
+// errDockerSocketDiscovery marks the Info errors caused by failing to resolve the Docker socket.
+var errDockerSocketDiscovery = errors.New("failed to discover docker socket")
 
 // implements SystemAPIClient interface
 var _ client.SystemAPIClient = &DockerClient{}
@@ -81,7 +85,7 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 	}
 	socket, err := core.ExtractDockerSocket(ctx)
 	if err != nil {
-		return res, err
+		return res, fmt.Errorf("%w: %w", errDockerSocketDiscovery, err)
 	}
 
 	// Cache the info only once the host and the socket are resolved, so a failure is retried.
@@ -140,6 +144,11 @@ func NewDockerClientWithOpts(ctx context.Context, opt ...client.Opt) (*DockerCli
 	}
 
 	if _, err = tcClient.Info(ctx, client.InfoOptions{}); err != nil {
+		if errors.Is(err, errDockerSocketDiscovery) {
+			// the legacy client below never contacts Docker, so it would hide this error
+			_ = tcClient.Close()
+			return nil, err
+		}
 		runtime, runtimeErr := core.Runtime(ctx)
 		if runtimeErr != nil || runtime.DockerHost != "" {
 			_ = tcClient.Close()
