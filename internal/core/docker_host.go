@@ -42,6 +42,18 @@ var (
 	dockerSocketPathLock  sync.Mutex
 )
 
+// ResetDiscoveryCache forgets the cached Docker host and socket path.
+// Handy for testing, so do not use it in production code.
+func ResetDiscoveryCache() {
+	dockerHostLock.Lock()
+	dockerHostCache = ""
+	dockerHostLock.Unlock()
+
+	dockerSocketPathLock.Lock()
+	dockerSocketPathCache = ""
+	dockerSocketPathLock.Unlock()
+}
+
 // deprecated
 // see https://github.com/testcontainers/testcontainers-java/blob/main/core/src/main/java/org/testcontainers/dockerclient/DockerClientConfigUtils.java#L46
 func DefaultGatewayIP() (string, error) {
