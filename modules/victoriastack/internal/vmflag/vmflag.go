@@ -156,9 +156,10 @@ func Last(args []string, name string) (string, bool) {
 // before parsing flags, even when -envflag.enable is off. Empty arguments
 // are discarded. Docker receives the original arguments unchanged.
 func expandedArgs(req *testcontainers.GenericContainerRequest) []string {
+	exp := expansion{env: req.Env}
 	args := make([]string, 0, len(req.Cmd))
 	for _, arg := range req.Cmd {
-		if expanded := expandValue(arg, req.Env); expanded != "" {
+		if expanded := exp.value(arg); expanded != "" {
 			args = append(args, expanded)
 		}
 	}
@@ -172,34 +173,66 @@ func HasPlaceholder(value string) bool {
 	return placeholder.MatchString(value)
 }
 
-// expandValue resolves nested environment references, leaving unknown or cyclic references intact.
-func expandValue(value string, env map[string]string) string {
+const (
+	maxSubstitutions = 4096
+	maxExpandedBytes = 1 << 20
+)
+
+// Share the work and output limits across arguments so flag inspection has bounded overhead.
+type expansion struct {
+	env           map[string]string
+	substitutions int
+	bytesWritten  int
+}
+
+// value leaves unknown or cyclic references intact. On exceeding either limit,
+// return the original value so flag inspection never uses a partial expansion.
+func (e *expansion) value(value string) string {
 	if !strings.Contains(value, "%{") {
 		return value
 	}
-	visiting := make(map[string]bool)
-	// Bound work for branching references as well as cycles.
-	remaining := 4096
-	var resolve func(string) string
-	resolve = func(token string) string {
-		key := token[2 : len(token)-1]
-		replacement, ok := env[key]
-		if !ok {
-			return token
+	var result strings.Builder
+	write := func(s string) bool {
+		if len(s) > maxExpandedBytes-e.bytesWritten {
+			return false
 		}
-		if !strings.Contains(replacement, "%{") {
-			return replacement
-		}
-		if visiting[key] || remaining == 0 {
-			return token
-		}
-		remaining--
-		visiting[key] = true
-		expanded := placeholder.ReplaceAllStringFunc(replacement, resolve)
-		delete(visiting, key)
-		return expanded
+		e.bytesWritten += len(s)
+		result.WriteString(s)
+		return true
 	}
-	return placeholder.ReplaceAllStringFunc(value, resolve)
+	visiting := make(map[string]bool)
+	var resolve func(string) bool
+	resolve = func(s string) bool {
+		for {
+			match := placeholder.FindStringIndex(s)
+			if match == nil {
+				return write(s)
+			}
+			if e.substitutions == maxSubstitutions || !write(s[:match[0]]) {
+				return false
+			}
+			e.substitutions++
+			token := s[match[0]:match[1]]
+			s = s[match[1]:]
+			key := token[2 : len(token)-1]
+			replacement, ok := e.env[key]
+			if !ok || visiting[key] {
+				if !write(token) {
+					return false
+				}
+				continue
+			}
+			visiting[key] = true
+			if !resolve(replacement) {
+				return false
+			}
+			delete(visiting, key)
+		}
+	}
+	if !resolve(value) {
+		return value
+	}
+	return result.String()
 }
 
 // ScalarValue returns the last command-line value of a scalar flag, including
@@ -269,7 +302,8 @@ func lookupEnv(req *testcontainers.GenericContainerRequest, name string) (string
 	prefix, _ := Last(args, envflagPrefix)
 	v, ok := req.Env[prefix+strings.ReplaceAll(name, ".", "_")]
 
-	return expandValue(v, req.Env), ok
+	exp := expansion{env: req.Env}
+	return exp.value(v), ok
 }
 
 // RequestArrayValues returns the items of the array flag with the given name

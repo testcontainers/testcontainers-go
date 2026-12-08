@@ -142,9 +142,6 @@ type Cluster struct {
 	inserts  []Node
 	selects  []Node
 
-	// Frontend log consumers use the startup context throughout container life.
-	cancelFrontends context.CancelFunc
-
 	// On startup failure, Docker may have created a node before the provider
 	// could return its handle. Keep its ownership label until rollback finishes.
 	rollbackNetworkID string
@@ -200,7 +197,7 @@ func (c *Cluster) start(ctx context.Context, spec *Spec) error {
 	}
 
 	frontendCtx, cancel := context.WithCancel(ctx)
-	c.cancelFrontends = cancel
+	defer cancel()
 	startRole := func(comps []Component, nodes *[]Node) error {
 		var err error
 		*nodes, err = c.runAll(frontendCtx, comps)
@@ -260,6 +257,11 @@ func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.Dock
 		if req.Reuse {
 			return errors.New("cluster nodes cannot reuse an existing container")
 		}
+		if cfg := req.LogConsumerCfg; cfg != nil && len(cfg.Consumers) > 0 {
+			req.LifecycleHooks = append(slices.Clip(req.LifecycleHooks), testcontainers.ContainerLifecycleHooks{
+				PreCreates: []testcontainers.ContainerRequestHook{detachLogProducer},
+			})
+		}
 		if modify := req.EndpointSettingsModifier; modify != nil {
 			name := c.network.Name
 			req.EndpointSettingsModifier = func(endpoints map[string]*dockernetwork.EndpointSettings) {
@@ -298,6 +300,26 @@ func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.Dock
 	}
 
 	return ctr, nil
+}
+
+// detachLogProducer gives the built-in producer a container lifetime. At
+// PreCreates the Docker provider has combined user and default hooks. Its
+// final two PostStarts start the log producer and run readiness, respectively.
+// Only the producer outlives startup. Its PostStops hook drains shutdown logs.
+func detachLogProducer(_ context.Context, req testcontainers.ContainerRequest) error {
+	if n := len(req.LifecycleHooks); n != 1 {
+		return fmt.Errorf("detach log producer: expected one combined lifecycle hook group, got %d", n)
+	}
+	hooks := req.LifecycleHooks[0].PostStarts
+	if len(hooks) < 2 {
+		return fmt.Errorf("detach log producer: expected at least two post-start hooks, got %d", len(hooks))
+	}
+	i := len(hooks) - 2
+	startProducer := hooks[i]
+	hooks[i] = func(ctx context.Context, ctr testcontainers.Container) error {
+		return startProducer(context.WithoutCancel(ctx), ctr)
+	}
+	return nil
 }
 
 // ownedLabels adds the cluster's ownership label to a private copy. A
@@ -389,10 +411,6 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 
 	c.selects = terminateAll(c.selects)
 	c.inserts = terminateAll(c.inserts)
-	if len(c.inserts) == 0 && len(c.selects) == 0 && c.cancelFrontends != nil {
-		c.cancelFrontends()
-		c.cancelFrontends = nil
-	}
 	c.storages = terminateAll(c.storages)
 
 	if c.rollbackNetworkID != "" {

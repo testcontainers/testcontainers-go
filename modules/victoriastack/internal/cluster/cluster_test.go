@@ -99,17 +99,15 @@ func (r *recorder) requireRemoved(t *testing.T) {
 	}
 
 	require.Len(t, r.networks, 1)
-	provider, err := testcontainers.NewDockerProvider()
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		require.NoError(t, provider.Close())
+		require.NoError(t, cli.Close())
 	})
 
 	for name := range r.networks {
-		// GetNetwork only accepts the deprecated NetworkRequest.
-		//nolint:staticcheck
-		_, err := provider.GetNetwork(ctx, testcontainers.NetworkRequest{Name: name})
-		require.ErrorContains(t, err, "not found")
+		_, err := cli.NetworkInspect(ctx, name, client.NetworkInspectOptions{})
+		require.True(t, errdefs.IsNotFound(err), "inspect network %s: %v", name, err)
 	}
 }
 
@@ -299,40 +297,64 @@ func (l *shutdownLog) Accept(msg testcontainers.Log) {
 }
 
 func TestRun_frontendLogLifetime(t *testing.T) {
-	run := func(t *testing.T, ctx context.Context, logs *shutdownLog) *cluster.Cluster {
-		t.Helper()
-		c, err := cluster.Run(ctx, cluster.Spec{Inserts: []cluster.Component{{
+	frontend := func(logs *shutdownLog) cluster.Component {
+		return cluster.Component{
 			Alias: insertAlias, Image: "alpine:3",
 			Customizers: []testcontainers.ContainerCustomizer{
 				testcontainers.WithCmd("sh", "-c", `trap 'echo frontend stopped; exit 0' TERM; echo ready; while :; do sleep 0.1; done`),
 				testcontainers.WithWaitStrategy(wait.ForLog("ready")),
 				testcontainers.WithLogConsumers(logs),
 			},
-		}}})
-		cleanupCluster(t, c)
-		require.NoError(t, err)
-		return c
+		}
 	}
-
-	t.Run("through shutdown", func(t *testing.T) {
-		var logs shutdownLog
-		c := run(t, t.Context(), &logs)
-		require.NoError(t, c.Terminate(t.Context()))
-		require.True(t, logs.received, "expected the frontend's shutdown log")
-	})
 
 	t.Run("cancel after startup", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		c := run(t, ctx, &shutdownLog{})
-		done := c.Insert().GetLogProductionErrorChannel()
+		var logs shutdownLog
+		c, err := cluster.Run(ctx, cluster.Spec{Inserts: []cluster.Component{frontend(&logs)}})
+		cleanupCluster(t, c)
+		require.NoError(t, err)
 		cancel()
-		select {
-		case err := <-done:
-			require.ErrorIs(t, err, context.Canceled)
-		case <-time.After(barrierTimeout):
-			t.Fatal("log producer did not observe startup context cancellation")
+
+		require.NoError(t, c.Terminate(t.Context()))
+		require.True(t, logs.received, "expected the frontend's shutdown log")
+	})
+
+	t.Run("sibling failure during startup", func(t *testing.T) {
+		var logs shutdownLog
+		var insertErr error
+		insert := frontend(&logs)
+		insertReady := make(chan struct{})
+		insert.Customizers = append(insert.Customizers, testcontainers.WithAdditionalWaitStrategy(wait.ForNop(func(ctx context.Context, _ wait.StrategyTarget) error {
+			close(insertReady)
+			waitCtx, cancel := context.WithTimeout(ctx, barrierTimeout)
+			defer cancel()
+			<-waitCtx.Done()
+			insertErr = waitCtx.Err()
+			return insertErr
+		})))
+		failSelect := errors.New("select failed")
+		s := cluster.Spec{
+			Inserts: []cluster.Component{insert},
+			Selects: []cluster.Component{{Alias: selectAlias, Image: "alpine:3", Customizers: []testcontainers.ContainerCustomizer{
+				testcontainers.CustomizeRequestOption(func(*testcontainers.GenericContainerRequest) error {
+					select {
+					case <-insertReady:
+						return failSelect
+					case <-time.After(barrierTimeout):
+						return errors.New("insert did not become ready")
+					}
+				}),
+			}}},
 		}
+
+		c, err := cluster.Run(t.Context(), s)
+		cleanupCluster(t, c)
+		require.ErrorIs(t, err, failSelect)
+		require.ErrorIs(t, insertErr, context.Canceled)
+		require.Nil(t, c)
+		require.True(t, logs.received, "expected the frontend's shutdown log during rollback")
 	})
 }
 
