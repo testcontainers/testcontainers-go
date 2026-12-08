@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,9 +13,6 @@ import (
 
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
-
-	"github.com/testcontainers/testcontainers-go/internal/config"
-	"github.com/testcontainers/testcontainers-go/internal/core"
 )
 
 func TestGetDockerInfo(t *testing.T) {
@@ -49,9 +47,19 @@ func TestGetDockerInfo(t *testing.T) {
 	})
 }
 
+// The subprocess owns the process-wide Docker discovery and info caches.
 func TestNewDockerClientWithOpts_socketDiscoveryError(t *testing.T) {
-	// The daemon answers the host check and the Info call of the constructor,
-	// but fails the Info call of the Docker socket discovery with an HTTP 500.
+	if os.Getenv("TCGO_SOCKET_DISCOVERY_TEST") == "" {
+		binary, err := os.Executable()
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestNewDockerClientWithOpts_socketDiscoveryError$")
+		cmd.Env = append(os.Environ(), "TCGO_SOCKET_DISCOVERY_TEST=1")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	// /info calls: 1. host check, 2. constructor Info, 3. socket discovery Info, which fails with an HTTP 500.
 	var infoCalls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/info") {
@@ -70,21 +78,14 @@ func TestNewDockerClientWithOpts_socketDiscoveryError(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir()) // Windows support
 	t.Setenv("DOCKER_HOST", "tcp://"+srv.Listener.Addr().String())
+	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
+	t.Setenv("DOCKER_CONTEXT", "")
+	t.Setenv("TESTCONTAINERS_PROVIDER", "")
 	t.Setenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "")
 	require.NoError(t, os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"))
 
-	reset := func() {
-		config.Reset()
-		core.ResetDiscoveryCache()
-		dockerInfoLock.Lock()
-		dockerInfo, dockerInfoSet = client.SystemInfoResult{}, false
-		dockerInfoLock.Unlock()
-	}
-	reset()
-	t.Cleanup(reset)
-
 	cli, err := NewDockerClientWithOpts(context.Background())
-	require.Error(t, err)
 	require.ErrorIs(t, err, errDockerSocketDiscovery)
 	require.Nil(t, cli)
 }
