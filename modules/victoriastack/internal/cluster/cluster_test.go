@@ -296,8 +296,21 @@ func (l *shutdownLog) Accept(msg testcontainers.Log) {
 	}
 }
 
+type blockingLog struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (l blockingLog) Accept(testcontainers.Log) {
+	select {
+	case l.entered <- struct{}{}:
+		<-l.release
+	case <-l.release:
+	}
+}
+
 func TestRun_frontendLogLifetime(t *testing.T) {
-	frontend := func(logs *shutdownLog) cluster.Component {
+	frontend := func(logs testcontainers.LogConsumer) cluster.Component {
 		return cluster.Component{
 			Alias: insertAlias, Image: "alpine:3",
 			Customizers: []testcontainers.ContainerCustomizer{
@@ -308,17 +321,47 @@ func TestRun_frontendLogLifetime(t *testing.T) {
 		}
 	}
 
-	t.Run("cancel after startup", func(t *testing.T) {
+	t.Run("cancel after startup and retry teardown", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var logs shutdownLog
-		c, err := cluster.Run(ctx, cluster.Spec{Inserts: []cluster.Component{frontend(&logs)}})
+		insert := frontend(&logs)
+		insert.Customizers = append(insert.Customizers, failStopOnce(insertAlias))
+		c, err := cluster.Run(ctx, cluster.Spec{Inserts: []cluster.Component{insert}})
 		cleanupCluster(t, c)
 		require.NoError(t, err)
 		cancel()
 
+		require.ErrorContains(t, c.Terminate(t.Context()), "stop insert failed")
 		require.NoError(t, c.Terminate(t.Context()))
 		require.True(t, logs.received, "expected the frontend's shutdown log")
+	})
+
+	t.Run("container removed before teardown", func(t *testing.T) {
+		ctx := t.Context()
+		logs := blockingLog{entered: make(chan struct{}), release: make(chan struct{})}
+		defer close(logs.release)
+		c := runCluster(t, cluster.Spec{Inserts: []cluster.Component{frontend(logs)}})
+		done := c.Insert().GetLogProductionErrorChannel()
+
+		// Hold the producer in Accept so a natural EOF cannot mask a missing cancellation.
+		select {
+		case <-logs.entered:
+		case <-time.After(barrierTimeout):
+			t.Fatal("frontend log consumer never received a log")
+		}
+		cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+		require.NoError(t, err)
+		defer cli.Close()
+		_, err = cli.ContainerRemove(ctx, c.Insert().GetContainerID(), client.ContainerRemoveOptions{Force: true})
+		require.NoError(t, err)
+		require.NoError(t, c.Terminate(ctx))
+		select {
+		case err := <-done:
+			require.Error(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("frontend log producer remained active after teardown")
+		}
 	})
 
 	t.Run("sibling failure during startup", func(t *testing.T) {

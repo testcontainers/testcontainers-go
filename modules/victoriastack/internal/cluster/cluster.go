@@ -133,6 +133,8 @@ type Node struct {
 
 	// Container is the container of the node.
 	Container testcontainers.Container
+
+	cancelLogs context.CancelFunc
 }
 
 // Cluster represents the running containers of a cluster and its network.
@@ -228,11 +230,9 @@ func (c *Cluster) runAll(ctx context.Context, comps []Component) ([]Node, error)
 		if err := ctx.Err(); err != nil {
 			return nodes, fmt.Errorf("run %s: %w", comp.Alias, err)
 		}
-		ctr, err := c.run(ctx, comp)
-		// Only keep the created containers: a nil *DockerContainer stored in
-		// a testcontainers.Container interface would not be nil.
-		if ctr != nil {
-			nodes = append(nodes, Node{Alias: comp.Alias, Container: ctr})
+		node, err := c.run(ctx, comp)
+		if node.Container != nil {
+			nodes = append(nodes, node)
 		}
 		if err != nil {
 			return nodes, err
@@ -242,9 +242,9 @@ func (c *Cluster) runAll(ctx context.Context, comps []Component) ([]Node, error)
 	return nodes, nil
 }
 
-// run starts the container of comp on c.network. The returned container may
-// be non-nil even if its startup failed, so it can be cleaned up.
-func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.DockerContainer, error) {
+// run keeps the node's container handle even if startup fails after creation.
+func (c *Cluster) run(ctx context.Context, comp Component) (Node, error) {
+	node := Node{Alias: comp.Alias}
 	aliases := []string{comp.Alias}
 	if comp.SharedAlias != "" {
 		aliases = append(aliases, comp.SharedAlias)
@@ -259,7 +259,7 @@ func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.Dock
 		}
 		if cfg := req.LogConsumerCfg; cfg != nil && len(cfg.Consumers) > 0 {
 			req.LifecycleHooks = append(slices.Clip(req.LifecycleHooks), testcontainers.ContainerLifecycleHooks{
-				PreCreates: []testcontainers.ContainerRequestHook{detachLogProducer},
+				PreCreates: []testcontainers.ContainerRequestHook{node.detachLogProducer},
 			})
 		}
 		if modify := req.EndpointSettingsModifier; modify != nil {
@@ -295,18 +295,24 @@ func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.Dock
 	}))
 
 	ctr, err := testcontainers.Run(ctx, comp.Image, customizers...)
+	if ctr != nil {
+		node.Container = ctr
+	} else if node.cancelLogs != nil {
+		node.cancelLogs()
+	}
 	if err != nil {
-		return ctr, fmt.Errorf("run %s: %w", comp.Alias, err)
+		return node, fmt.Errorf("run %s: %w", comp.Alias, err)
 	}
 
-	return ctr, nil
+	return node, nil
 }
 
 // detachLogProducer gives the built-in producer a container lifetime. At
 // PreCreates the Docker provider has combined user and default hooks. Its
 // final two PostStarts start the log producer and run readiness, respectively.
-// Only the producer outlives startup. Its PostStops hook drains shutdown logs.
-func detachLogProducer(_ context.Context, req testcontainers.ContainerRequest) error {
+// PostStops gets the first chance to drain shutdown logs. The node also owns
+// the producer's parent context in case removal bypasses PostStops.
+func (node *Node) detachLogProducer(ctx context.Context, req testcontainers.ContainerRequest) error {
 	if n := len(req.LifecycleHooks); n != 1 {
 		return fmt.Errorf("detach log producer: expected one combined lifecycle hook group, got %d", n)
 	}
@@ -316,8 +322,10 @@ func detachLogProducer(_ context.Context, req testcontainers.ContainerRequest) e
 	}
 	i := len(hooks) - 2
 	startProducer := hooks[i]
-	hooks[i] = func(ctx context.Context, ctr testcontainers.Container) error {
-		return startProducer(context.WithoutCancel(ctx), ctr)
+	logCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	node.cancelLogs = cancel
+	hooks[i] = func(_ context.Context, ctr testcontainers.Container) error {
+		return startProducer(logCtx, ctr)
 	}
 	return nil
 }
@@ -395,14 +403,12 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 	terminateAll := func(nodes []Node) []Node {
 		var remaining []Node
 		for _, node := range nodes {
-			if err := node.Container.Terminate(ctx, nodeOpts...); err != nil {
-				// A lifecycle hook can fail before or after Docker removes the node.
-				if _, stateErr := node.Container.State(ctx); !errdefs.IsNotFound(stateErr) {
-					remaining = append(remaining, node)
-				} else if onlyCauses(err, errdefs.IsNotFound) {
-					continue
-				}
+			removed, err := node.terminate(ctx, nodeOpts...)
+			if err != nil {
 				errs = append(errs, fmt.Errorf("terminate %s: %w", node.Alias, err))
+			}
+			if !removed {
+				remaining = append(remaining, node)
 			}
 		}
 
@@ -435,6 +441,23 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 	}
 
 	return errors.Join(errs...)
+}
+
+// terminate reports whether the node is gone, even if a lifecycle hook failed.
+func (node *Node) terminate(ctx context.Context, opts ...testcontainers.TerminateOption) (bool, error) {
+	err := node.Container.Terminate(ctx, opts...)
+	if err != nil {
+		if _, stateErr := node.Container.State(ctx); !errdefs.IsNotFound(stateErr) {
+			return false, err
+		}
+		if onlyCauses(err, errdefs.IsNotFound) {
+			err = nil
+		}
+	}
+	if node.cancelLogs != nil {
+		node.cancelLogs()
+	}
+	return true, err
 }
 
 // removeUntrackedNodes handles the case where Docker created a container
