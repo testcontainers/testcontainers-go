@@ -216,3 +216,188 @@ func TestProxyCreatePublishesBeforeForwardingAndPreservesUnknownFields(t *testin
 		t.Fatalf("Docker create preceded port reservation: %v", steps)
 	}
 }
+
+func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
+	f := newFakeSandbox(t)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/containers/json":
+			_, _ = w.Write([]byte("[]"))
+		case "/events":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/containers/existing/json":
+			_, _ = w.Write([]byte(`{"Id":"existing-id","Name":"/existing","State":{"Running":true}}`))
+		case "/v1.45/containers/create":
+			f.record("docker POST /containers/create")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"message":"Conflict. The container name \"/existing\" is already in use by container \"existing-id\"."}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	u, _ := url.Parse(backend.URL)
+	runtime := f.runtime(t)
+	runtime.dockerURL = u
+	proxy, err := newDockerProxy(context.Background(), runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := proxy.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	client := &http.Client{Timeout: time.Second}
+	requestBody := `{"Image":"nginx:alpine","HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"39137"}]}}}`
+	resp, err := client.Post("http://"+strings.TrimPrefix(proxy.Host(), "tcp://")+"/v1.45/containers/create?name=existing", "application/json", strings.NewReader(requestBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict, got %d %s", resp.StatusCode, responseBody)
+	}
+	if !strings.Contains(string(responseBody), "existing-id") {
+		t.Fatalf("expected conflict message to reference existing container ID, got: %s", responseBody)
+	}
+	for _, step := range f.snapshot() {
+		if strings.Contains(step, "--publish") || step == "docker POST /containers/create" {
+			t.Fatalf("unexpected publish or create for existing container name: %v", f.snapshot())
+		}
+	}
+}
+
+func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T) {
+	f := newFakeSandbox(t)
+	createStarted := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	var createdMu sync.Mutex
+	created := false
+
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/containers/json":
+			_, _ = w.Write([]byte("[]"))
+		case "/events":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/containers/reaper_session/json":
+			createdMu.Lock()
+			exists := created
+			createdMu.Unlock()
+			if exists {
+				_, _ = w.Write([]byte(`{"Id":"reaper-id","Name":"/reaper_session","State":{"Running":false}}`))
+				return
+			}
+			http.NotFound(w, r)
+		case "/v1.45/containers/create":
+			f.record("docker POST /containers/create")
+			close(createStarted)
+			<-releaseCreate
+			createdMu.Lock()
+			created = true
+			createdMu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"reaper-id","Warnings":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	u, _ := url.Parse(backend.URL)
+	runtime := f.runtime(t)
+	runtime.dockerURL = u
+	proxy, err := newDockerProxy(context.Background(), runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := proxy.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	createURL := "http://" + strings.TrimPrefix(proxy.Host(), "tcp://") + "/v1.45/containers/create?name=reaper_session"
+	requestBody := `{"Image":"testcontainers/ryuk:0.14.0","HostConfig":{"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}}}`
+
+	// Start the winning create and wait until it reaches Docker.
+	winnerStatus := make(chan int, 1)
+	go func() {
+		resp, err := client.Post(createURL, "application/json", strings.NewReader(requestBody))
+		if err != nil {
+			t.Errorf("winner create failed: %v", err)
+			winnerStatus <- 0
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		winnerStatus <- resp.StatusCode
+	}()
+
+	select {
+	case <-createStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first create to reach Docker")
+	}
+
+	// Launch concurrent duplicate creates while the winner is still in flight.
+	const duplicates = 7
+	var wg sync.WaitGroup
+	statuses := make([]int, duplicates)
+	for i := range duplicates {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			resp, err := client.Post(createURL, "application/json", strings.NewReader(requestBody))
+			if err != nil {
+				t.Errorf("duplicate create %d failed: %v", idx, err)
+				return
+			}
+			_, _ = io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			statuses[idx] = resp.StatusCode
+		}(i)
+	}
+
+	// All duplicate creates must fail fast with 409 before the winner finishes.
+	wg.Wait()
+	for i, status := range statuses {
+		if status != http.StatusConflict {
+			t.Fatalf("duplicate create %d: expected 409 Conflict, got %d", i, status)
+		}
+	}
+
+	close(releaseCreate)
+	if status := <-winnerStatus; status != http.StatusCreated {
+		t.Fatalf("winner create: expected 201 Created, got %d", status)
+	}
+
+	publishCount, unpublishCount, createCount := 0, 0, 0
+	for _, step := range f.snapshot() {
+		if strings.Contains(step, "--publish") {
+			publishCount++
+		}
+		if strings.Contains(step, "--unpublish") {
+			unpublishCount++
+		}
+		if step == "docker POST /containers/create" {
+			createCount++
+		}
+	}
+	if publishCount != 1 || unpublishCount != 0 || createCount != 1 {
+		t.Fatalf("expected 1 publish, 0 unpublish, 1 create; got publish=%d unpublish=%d create=%d (steps=%v)",
+			publishCount, unpublishCount, createCount, f.snapshot())
+	}
+}
