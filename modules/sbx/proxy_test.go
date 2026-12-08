@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -218,6 +219,15 @@ func TestProxyCreatePublishesBeforeForwardingAndPreservesUnknownFields(t *testin
 }
 
 func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
+	testProxyCreateForExistingContainer(t, "existing", http.StatusConflict)
+}
+
+func TestProxyCreateAllowsNameMatchingContainerIDPrefix(t *testing.T) {
+	testProxyCreateForExistingContainer(t, "abcdef123456", http.StatusCreated)
+}
+
+func testProxyCreateForExistingContainer(t *testing.T, name string, wantStatus int) {
+	t.Helper()
 	f := newFakeSandbox(t)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -226,12 +236,12 @@ func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
 		case "/events":
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
-		case "/containers/existing/json":
-			_, _ = w.Write([]byte(`{"Id":"existing-id","Name":"/existing","State":{"Running":true}}`))
+		case "/containers/existing/json", "/containers/abcdef123456/json":
+			_, _ = w.Write([]byte(`{"Id":"abcdef1234567890","Name":"/existing","State":{"Running":true}}`))
 		case "/v1.45/containers/create":
 			f.record("docker POST /containers/create")
-			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"message":"Conflict. The container name \"/existing\" is already in use by container \"existing-id\"."}`))
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"created-id","Warnings":[]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -254,7 +264,7 @@ func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
 
 	client := &http.Client{Timeout: time.Second}
 	requestBody := `{"Image":"nginx:alpine","HostConfig":{"PortBindings":{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"39137"}]}}}`
-	resp, err := client.Post("http://"+strings.TrimPrefix(proxy.Host(), "tcp://")+"/v1.45/containers/create?name=existing", "application/json", strings.NewReader(requestBody))
+	resp, err := client.Post("http://"+strings.TrimPrefix(proxy.Host(), "tcp://")+"/v1.45/containers/create?name="+name, "application/json", strings.NewReader(requestBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,10 +273,13 @@ func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 Conflict, got %d %s", resp.StatusCode, responseBody)
+	if resp.StatusCode != wantStatus {
+		t.Fatalf("expected status %d, got %d %s", wantStatus, resp.StatusCode, responseBody)
 	}
-	if !strings.Contains(string(responseBody), "existing-id") {
+	if wantStatus == http.StatusCreated {
+		return
+	}
+	if !strings.Contains(string(responseBody), "abcdef1234567890") {
 		t.Fatalf("expected conflict message to reference existing container ID, got: %s", responseBody)
 	}
 	for _, step := range f.snapshot() {
@@ -277,9 +290,25 @@ func TestProxyCreateRejectsExistingContainerNameBeforePublishing(t *testing.T) {
 }
 
 func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T) {
+	for _, blockInspection := range []bool{false, true} {
+		name := "create pending"
+		if blockInspection {
+			name = "inspection pending"
+		}
+		t.Run(name, func(t *testing.T) {
+			testProxyConcurrentDuplicateName(t, blockInspection)
+		})
+	}
+}
+
+func testProxyConcurrentDuplicateName(t *testing.T, blockInspection bool) {
+	t.Helper()
 	f := newFakeSandbox(t)
 	createStarted := make(chan struct{})
 	releaseCreate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCreate) }) }
+	var inspectionCount atomic.Int32
 	var createdMu sync.Mutex
 	created := false
 
@@ -291,6 +320,10 @@ func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T)
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
 		case "/containers/reaper_session/json":
+			if blockInspection && inspectionCount.Add(1) == 1 {
+				close(createStarted)
+				<-releaseCreate
+			}
 			createdMu.Lock()
 			exists := created
 			createdMu.Unlock()
@@ -301,8 +334,10 @@ func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T)
 			http.NotFound(w, r)
 		case "/v1.45/containers/create":
 			f.record("docker POST /containers/create")
-			close(createStarted)
-			<-releaseCreate
+			if !blockInspection {
+				close(createStarted)
+				<-releaseCreate
+			}
 			createdMu.Lock()
 			created = true
 			createdMu.Unlock()
@@ -328,6 +363,7 @@ func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T)
 		}
 	})
 
+	t.Cleanup(release)
 	client := &http.Client{Timeout: 5 * time.Second}
 	createURL := "http://" + strings.TrimPrefix(proxy.Host(), "tcp://") + "/v1.45/containers/create?name=reaper_session"
 	requestBody := `{"Image":"testcontainers/ryuk:0.14.0","HostConfig":{"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"0"}]}}}`
@@ -379,7 +415,7 @@ func TestProxyCreateRejectsConcurrentDuplicateNameBeforePublishing(t *testing.T)
 		}
 	}
 
-	close(releaseCreate)
+	release()
 	if status := <-winnerStatus; status != http.StatusCreated {
 		t.Fatalf("winner create: expected 201 Created, got %d", status)
 	}

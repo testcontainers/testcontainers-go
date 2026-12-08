@@ -261,12 +261,6 @@ func (p *dockerProxyServer) prepareCreate(request *http.Request, apiPrefix strin
 	containerName := strings.TrimPrefix(request.URL.Query().Get("name"), "/")
 	var releaseName func()
 	if containerName != "" {
-		if existing, inspectErr := p.ports.engine.inspect(request.Context(), containerName); inspectErr == nil && existing != nil {
-			return nil, &dockerStatusError{
-				status:  http.StatusConflict,
-				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", containerName, existing.ID),
-			}
-		}
 		if !p.claimPendingName(containerName) {
 			return nil, &dockerStatusError{
 				status:  http.StatusConflict,
@@ -274,6 +268,13 @@ func (p *dockerProxyServer) prepareCreate(request *http.Request, apiPrefix strin
 			}
 		}
 		releaseName = func() { p.releasePendingName(containerName) }
+		if existing, inspectErr := p.ports.engine.inspect(request.Context(), containerName); inspectErr == nil && existing != nil && strings.TrimPrefix(existing.Name, "/") == containerName {
+			releaseName()
+			return nil, &dockerStatusError{
+				status:  http.StatusConflict,
+				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", containerName, existing.ID),
+			}
+		}
 	}
 
 	prepared, err := p.ports.prepareCreate(request.Context(), bindings)
