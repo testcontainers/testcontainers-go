@@ -55,7 +55,7 @@ func TestDo(t *testing.T) {
 			name:   "body-without-content-type",
 			method: http.MethodPost,
 			path:   "/insert",
-			opts:   []vmtest.RequestOption{vmtest.WithBody("", "metric 1\n")},
+			opts:   []vmtest.RequestOption{vmtest.WithBody("application/json", "{}"), vmtest.WithBody("", "metric 1\n")},
 			want:   "POST /insert\n\nmetric 1\n",
 		},
 		{

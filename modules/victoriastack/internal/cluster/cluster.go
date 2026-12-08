@@ -27,6 +27,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -204,7 +205,7 @@ func (c *Cluster) start(ctx context.Context, spec *Spec) error {
 		var err error
 		*nodes, err = c.runAll(frontendCtx, comps)
 		if err != nil {
-			if frontendCtx.Err() != nil && ctx.Err() == nil && errors.Is(err, context.Canceled) {
+			if frontendCtx.Err() != nil && ctx.Err() == nil && onlyCauses(err, func(cause error) bool { return errors.Is(cause, context.Canceled) }) {
 				// The other role already reported the failure that canceled this one.
 				return nil
 			}
@@ -253,11 +254,32 @@ func (c *Cluster) run(ctx context.Context, comp Component) (*testcontainers.Dock
 	}
 
 	customizers := make([]testcontainers.ContainerCustomizer, 0, 2+len(comp.Customizers))
-	customizers = append(customizers, network.WithNetwork(aliases, c.network))
+	customizers = append(customizers, network.WithNetwork(slices.Clone(aliases), c.network))
 	customizers = append(customizers, comp.Customizers...)
 	customizers = append(customizers, testcontainers.CustomizeRequestOption(func(req *testcontainers.GenericContainerRequest) error {
 		if req.Reuse {
 			return errors.New("cluster nodes cannot reuse an existing container")
+		}
+		if modify := req.EndpointSettingsModifier; modify != nil {
+			name := c.network.Name
+			req.EndpointSettingsModifier = func(endpoints map[string]*dockernetwork.EndpointSettings) {
+				endpoint := endpoints[name]
+				modify(endpoints)
+				if endpoint == nil {
+					return // Secondary networks are attached after container creation.
+				}
+				if endpoints[name] == nil {
+					endpoints[name] = endpoint
+				}
+				final := *endpoints[name]
+				final.Aliases = slices.Clone(final.Aliases)
+				for _, alias := range aliases {
+					if !slices.Contains(final.Aliases, alias) {
+						final.Aliases = append(final.Aliases, alias)
+					}
+				}
+				endpoints[name] = &final
+			}
 		}
 		req.Labels = ownedLabels(req.Labels, c.network.ID)
 		if modify := req.ConfigModifier; modify != nil {
@@ -355,7 +377,7 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 				// A lifecycle hook can fail before or after Docker removes the node.
 				if _, stateErr := node.Container.State(ctx); !errdefs.IsNotFound(stateErr) {
 					remaining = append(remaining, node)
-				} else if onlyNotFound(err) {
+				} else if onlyCauses(err, errdefs.IsNotFound) {
 					continue
 				}
 				errs = append(errs, fmt.Errorf("terminate %s: %w", node.Alias, err))
@@ -373,18 +395,16 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 	}
 	c.storages = terminateAll(c.storages)
 
-	if len(c.selects)+len(c.inserts)+len(c.storages) == 0 {
-		if c.rollbackNetworkID != "" {
-			if err := removeUntrackedNodes(ctx, c.rollbackNetworkID); err != nil {
-				errs = append(errs, err)
-			} else {
-				c.rollbackNetworkID = ""
-			}
+	if c.rollbackNetworkID != "" {
+		if err := c.removeUntrackedNodes(ctx); err != nil {
+			errs = append(errs, err)
+		} else {
+			c.rollbackNetworkID = ""
 		}
-		if c.rollbackNetworkID == "" && len(opts) > 0 {
-			if err := testcontainers.NewTerminateOptions(ctx, opts...).Cleanup(); err != nil {
-				errs = append(errs, err)
-			}
+	}
+	if len(c.selects)+len(c.inserts)+len(c.storages) == 0 && c.rollbackNetworkID == "" && len(opts) > 0 {
+		if err := testcontainers.NewTerminateOptions(ctx, opts...).Cleanup(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 
@@ -401,21 +421,30 @@ func (c *Cluster) Terminate(ctx context.Context, opts ...testcontainers.Terminat
 
 // removeUntrackedNodes handles the case where Docker created a container
 // but connecting a secondary network failed before its handle was returned.
-// All nodes with handles have already been removed through their lifecycle hooks.
-func removeUntrackedNodes(ctx context.Context, networkID string) error {
+// Tracked nodes must be retried through their lifecycle hooks.
+func (c *Cluster) removeUntrackedNodes(ctx context.Context) error {
 	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
 		return fmt.Errorf("find untracked cluster nodes: %w", err)
 	}
 	defer cli.Close()
 	nodes, err := cli.ContainerList(ctx, client.ContainerListOptions{
-		All: true, Filters: make(client.Filters).Add("label", clusterLabel+"="+networkID),
+		All: true, Filters: make(client.Filters).Add("label", clusterLabel+"="+c.rollbackNetworkID),
 	})
 	if err != nil {
 		return fmt.Errorf("find untracked cluster nodes: %w", err)
 	}
+	tracked := make(map[string]bool)
+	for _, role := range [][]Node{c.selects, c.inserts, c.storages} {
+		for _, node := range role {
+			tracked[node.Container.GetContainerID()] = true
+		}
+	}
 	var errs []error
 	for _, node := range nodes.Items {
+		if tracked[node.ID] {
+			continue
+		}
 		_, err := cli.ContainerRemove(ctx, node.ID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: true})
 		if err != nil && !errdefs.IsNotFound(err) {
 			errs = append(errs, fmt.Errorf("remove untracked cluster node %s: %w", node.ID, err))
@@ -424,19 +453,18 @@ func removeUntrackedNodes(ctx context.Context, networkID string) error {
 	return errors.Join(errs...)
 }
 
-// onlyNotFound allows an already removed node to be dropped without hiding a
-// separate hook or volume cleanup error joined with Docker's not-found error.
-func onlyNotFound(err error) bool {
+// onlyCauses checks every branch of a wrapped or joined error.
+func onlyCauses(err error, matches func(error) bool) bool {
 	var joined interface{ Unwrap() []error }
 	if errors.As(err, &joined) {
 		for _, cause := range joined.Unwrap() {
-			if !onlyNotFound(cause) {
+			if !onlyCauses(cause, matches) {
 				return false
 			}
 		}
 		return true
 	}
-	return errdefs.IsNotFound(err)
+	return matches(err)
 }
 
 // removeNetwork removes nw. Docker may not have released the endpoints of the

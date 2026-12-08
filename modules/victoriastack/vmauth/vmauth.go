@@ -66,7 +66,7 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	}
 	moduleOpts = append(moduleOpts, opts...)
 	if hasConfig {
-		moduleOpts = append(moduleOpts, vmflag.AfterConfig(func(req *testcontainers.GenericContainerRequest) error {
+		moduleOpts = append(moduleOpts, vmflag.ValidateArgs(func(req *testcontainers.GenericContainerRequest) error {
 			if vmflag.ScalarValue(req, "auth.config") != authConfigPath {
 				return errors.New("module configuration requires -auth.config=" + authConfigPath)
 			}

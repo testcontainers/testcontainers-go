@@ -96,6 +96,17 @@ func TestRun_cmd(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestRun_entrypointStoragePath(t *testing.T) {
+	ctr, err := alertmanager.Run(context.Background(), testImage,
+		testcontainers.WithEntrypoint("/bin/alertmanager", "--storage.path=/alertmanager"),
+		testcontainers.WithCmd("--config.file="+configPath),
+		alertmanager.WithDataRetention(time.Hour),
+	)
+	testcontainers.CleanupContainer(t, ctr)
+	require.NoError(t, err)
+	require.Equal(t, []string{"--config.file=" + configPath, "--data.retention=1h0m0s"}, containerCmd(t, ctr))
+}
+
 func TestRun_repeatedFlag(t *testing.T) {
 	ctx := context.Background()
 

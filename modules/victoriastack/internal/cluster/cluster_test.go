@@ -13,6 +13,7 @@ import (
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
+	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/victoriastack/internal/cluster"
 	"github.com/testcontainers/testcontainers-go/modules/victoriastack/internal/vmnode"
 	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 const (
@@ -188,24 +190,28 @@ func (b *barrier) customizer() testcontainers.CustomizeRequestOption {
 	return testcontainers.WithAdditionalLifecycleHooks(testcontainers.ContainerLifecycleHooks{
 		PreCreates: []testcontainers.ContainerRequestHook{
 			func(ctx context.Context, _ testcontainers.ContainerRequest) error {
-				b.mu.Lock()
-				b.arrived++
-				if b.arrived == b.n {
-					close(b.all)
-				}
-				b.mu.Unlock()
-
-				select {
-				case <-b.all:
-					return nil
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(barrierTimeout):
-					return errors.New("the containers were not created concurrently")
-				}
+				return b.wait(ctx)
 			},
 		},
 	})
+}
+
+func (b *barrier) wait(ctx context.Context) error {
+	b.mu.Lock()
+	b.arrived++
+	if b.arrived == b.n {
+		close(b.all)
+	}
+	b.mu.Unlock()
+
+	select {
+	case <-b.all:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(barrierTimeout):
+		return errors.New("the containers were not created concurrently")
+	}
 }
 
 func TestRun(t *testing.T) {
@@ -230,21 +236,7 @@ func TestRun(t *testing.T) {
 		))
 	}
 
-	var selectCtx context.Context
-	s.Selects[0].Customizers = append(s.Selects[0].Customizers,
-		testcontainers.WithAdditionalLifecycleHooks(testcontainers.ContainerLifecycleHooks{
-			PostReadies: []testcontainers.ContainerHook{
-				func(ctx context.Context, _ testcontainers.Container) error {
-					selectCtx = ctx
-					return nil
-				},
-			},
-		}),
-	)
 	c := runCluster(t, s)
-
-	// Log consumers continue using this context after startup.
-	require.NoError(t, selectCtx.Err())
 
 	t.Run("start-order", func(t *testing.T) {
 		rec.mu.Lock()
@@ -296,6 +288,54 @@ func TestRun(t *testing.T) {
 	})
 }
 
+type shutdownLog struct {
+	received bool
+}
+
+func (l *shutdownLog) Accept(msg testcontainers.Log) {
+	if strings.Contains(string(msg.Content), "frontend stopped") {
+		l.received = true
+	}
+}
+
+func TestRun_frontendLogLifetime(t *testing.T) {
+	run := func(t *testing.T, ctx context.Context, logs *shutdownLog) *cluster.Cluster {
+		t.Helper()
+		c, err := cluster.Run(ctx, cluster.Spec{Inserts: []cluster.Component{{
+			Alias: insertAlias, Image: "alpine:3",
+			Customizers: []testcontainers.ContainerCustomizer{
+				testcontainers.WithCmd("sh", "-c", `trap 'echo frontend stopped; exit 0' TERM; echo ready; while :; do sleep 0.1; done`),
+				testcontainers.WithWaitStrategy(wait.ForLog("ready")),
+				testcontainers.WithLogConsumers(logs),
+			},
+		}}})
+		cleanupCluster(t, c)
+		require.NoError(t, err)
+		return c
+	}
+
+	t.Run("through shutdown", func(t *testing.T) {
+		var logs shutdownLog
+		c := run(t, t.Context(), &logs)
+		require.NoError(t, c.Terminate(t.Context()))
+		require.True(t, logs.received, "expected the frontend's shutdown log")
+	})
+
+	t.Run("cancel after startup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		c := run(t, ctx, &shutdownLog{})
+		done := c.Insert().GetLogProductionErrorChannel()
+		cancel()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+		case <-time.After(barrierTimeout):
+			t.Fatal("log producer did not observe startup context cancellation")
+		}
+	})
+}
+
 func TestRun_emptyImage(t *testing.T) {
 	var rec recorder
 
@@ -333,10 +373,11 @@ func TestRun_storageFailureCleansUp(t *testing.T) {
 func TestRun_secondaryNetworkFailureCleansUp(t *testing.T) {
 	ctx := context.Background()
 	name := fmt.Sprintf("victoriastack-network-failure-%d", time.Now().UnixNano())
-	s := spec(&recorder{}, 1)
+	s := spec(&recorder{}, 2)
+	s.Storages[0].Customizers = append(s.Storages[0].Customizers, failStopOnce("storage-0"))
 	// Docker creates the container on the cluster network, then refuses
 	// to attach it to the incompatible host network.
-	s.Storages[0].Customizers = append(s.Storages[0].Customizers,
+	s.Storages[1].Customizers = append(s.Storages[1].Customizers,
 		testcontainers.WithName(name),
 		testcontainers.WithConfigModifier(func(cfg *container.Config) {
 			cfg.Labels = map[string]string{"fixture": "storage"}
@@ -355,7 +396,12 @@ func TestRun_secondaryNetworkFailureCleansUp(t *testing.T) {
 	c, err := cluster.Run(ctx, s)
 	cleanupCluster(t, c)
 	require.ErrorContains(t, err, "network connect")
-	require.Nil(t, c)
+	require.ErrorContains(t, err, "stop storage-0 failed")
+	require.NotNil(t, c)
+	require.Len(t, c.Storages(), 1)
+	state, err := c.Storages()[0].Container.State(ctx)
+	require.NoError(t, err)
+	require.True(t, state.Running)
 	_, err = cli.ContainerInspect(ctx, name, client.ContainerInspectOptions{})
 	require.ErrorIs(t, err, errdefs.ErrNotFound)
 }
@@ -383,6 +429,11 @@ func TestRun_secondaryNetworkAliases(t *testing.T) {
 	s := cluster.Spec{Storages: spec(&recorder{}, 1).Storages}
 	s.Storages[0].Customizers = append(s.Storages[0].Customizers,
 		network.WithNetwork([]string{"second-storage"}, second),
+		testcontainers.WithEndpointSettingsModifier(func(endpoints map[string]*dockernetwork.EndpointSettings) {
+			for name := range endpoints {
+				endpoints[name] = &dockernetwork.EndpointSettings{Aliases: []string{"custom-storage"}}
+			}
+		}),
 		testcontainers.WithAdditionalLifecycleHooks(testcontainers.ContainerLifecycleHooks{
 			PostCreates: []testcontainers.ContainerHook{func(ctx context.Context, ctr testcontainers.Container) error {
 				aliases, err := ctr.NetworkAliases(ctx)
@@ -395,10 +446,22 @@ func TestRun_secondaryNetworkAliases(t *testing.T) {
 				return nil
 			}},
 		}))
-	runCluster(t, s)
+	s.Storages[0].SharedAlias = "shared-storage"
+	c := runCluster(t, s)
+	aliases, err := c.Storages()[0].Container.NetworkAliases(ctx)
+	require.NoError(t, err)
+	require.Subset(t, aliases[c.Network().Name], []string{"storage-0", "shared-storage", "custom-storage"})
 }
 
 func TestRun_frontendFailureCancelsSibling(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) { testFrontendCancellation(t, nil) })
+	t.Run("canceled-with-independent-failure", func(t *testing.T) {
+		testFrontendCancellation(t, errors.New("independent insert failure"))
+	})
+}
+
+func testFrontendCancellation(t *testing.T, hookErr error) {
+	t.Helper()
 	var rec recorder
 	s := frontendSpec(&rec, 3, 1)
 	insertCreated := make(chan struct{})
@@ -412,7 +475,7 @@ func TestRun_frontendFailureCancelsSibling(t *testing.T) {
 					defer cancel()
 					<-waitCtx.Done()
 					insertWaitErr = waitCtx.Err()
-					return insertWaitErr
+					return errors.Join(insertWaitErr, hookErr)
 				},
 			},
 		}),
@@ -434,7 +497,11 @@ func TestRun_frontendFailureCancelsSibling(t *testing.T) {
 	require.ErrorIs(t, insertWaitErr, context.Canceled)
 	require.ErrorIs(t, err, failSelect)
 	require.ErrorContains(t, err, "run select-0: ")
-	require.NotErrorIs(t, err, context.Canceled)
+	if hookErr == nil {
+		require.NotErrorIs(t, err, context.Canceled)
+	} else {
+		require.ErrorIs(t, err, hookErr)
+	}
 	require.Nil(t, c)
 	require.NotContains(t, rec.events, "create insert-1")
 	require.Len(t, rec.containers, 2)
@@ -473,12 +540,12 @@ func TestRun_parentCancelsFrontendStartup(t *testing.T) {
 
 func TestRun_returnsBothFrontendErrors(t *testing.T) {
 	s := spec(&recorder{}, 0)
-	var frontends sync.WaitGroup
-	frontends.Add(2)
+	frontends := newBarrier(2)
 	failTogether := func(err error) testcontainers.CustomizeRequestOption {
 		return func(*testcontainers.GenericContainerRequest) error {
-			frontends.Done()
-			frontends.Wait()
+			if err := frontends.wait(t.Context()); err != nil {
+				return err
+			}
 			return err
 		}
 	}

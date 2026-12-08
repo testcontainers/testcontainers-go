@@ -56,6 +56,8 @@ func WithBody(contentType, body string) RequestOption {
 		r.body = body
 		if contentType != "" {
 			r.header.Set("Content-Type", contentType)
+		} else {
+			r.header.Del("Content-Type")
 		}
 	}
 }

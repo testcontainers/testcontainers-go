@@ -113,6 +113,12 @@ func TestRequestExpandsEnvironment(t *testing.T) {
 
 	req.Cmd = append(req.Cmd, "-envflag.enable=%{MODE}", "-envflag.prefix=%{PREFIX}")
 	require.Equal(t, "http://vmsingle", vmflag.ScalarValue(req, "datasource.url"))
+
+	req.Env["CHECK_FLAG"] = "-dryRun=%{MODE}"
+	require.True(t, vmflag.RequestBoolEnabled(req, "dryRun"))
+	req.Env["MODE"] = "%{CHECK_FLAG}"
+	require.False(t, vmflag.RequestBoolEnabled(req, "dryRun"))
+	require.Contains(t, vmflag.ScalarValue(req, "dryRun"), "%{CHECK_FLAG}")
 }
 
 func TestEnvValue(t *testing.T) {

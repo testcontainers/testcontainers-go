@@ -78,19 +78,20 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 	}
 	moduleOpts = append(moduleOpts, opts...)
 	moduleOpts = append(moduleOpts, vmflag.AfterConfig(func(req *testcontainers.GenericContainerRequest) error {
-		configFile, hasConfig := vmflag.Last(req.Cmd, configFileFlag)
+		args := vmflag.Args(req)
+		configFile, hasConfig := vmflag.Last(args, configFileFlag)
 		if settings.IsSet() && hasConfig && configFile != configPath {
 			return fmt.Errorf("--%s=%s overrides the configuration of WithConfig, WithConfigFile or WithWebhookURL, which is copied to %s", configFileFlag, configFile, configPath)
 		}
-		_, hasRetention := vmflag.Last(req.Cmd, dataRetentionFlag)
-		_, hasExternalURL := vmflag.Last(req.Cmd, externalURLFlag)
+		_, hasRetention := vmflag.Last(args, dataRetentionFlag)
+		_, hasExternalURL := vmflag.Last(args, externalURLFlag)
 		if settings.IsSet() || hasRetention || hasExternalURL {
 			// Supplying flags replaces the image CMD, including its config and volume paths.
 			var defaults []string
 			if !hasConfig {
 				defaults = append(defaults, "--"+configFileFlag+"="+configPath)
 			}
-			if _, ok := vmflag.Last(req.Cmd, storagePathFlag); !ok {
+			if _, ok := vmflag.Last(args, storagePathFlag); !ok {
 				defaults = append(defaults, "--"+storagePathFlag+"=/alertmanager")
 			}
 			req.Cmd = append(defaults, req.Cmd...)

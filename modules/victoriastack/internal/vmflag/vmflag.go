@@ -69,11 +69,17 @@ func AfterConfig(check testcontainers.CustomizeRequestOption) testcontainers.Cus
 func ValidateArgs(check testcontainers.CustomizeRequestOption) testcontainers.CustomizeRequestOption {
 	return AfterConfig(func(req *testcontainers.GenericContainerRequest) error {
 		effective := *req
-		if len(req.Entrypoint) > 1 {
-			effective.Cmd = slices.Concat(req.Entrypoint[1:], req.Cmd)
-		}
+		effective.Cmd = Args(req)
 		return check(&effective)
 	})
+}
+
+// Args returns entrypoint arguments followed by the command arguments in Docker order.
+func Args(req *testcontainers.GenericContainerRequest) []string {
+	if len(req.Entrypoint) > 1 {
+		return slices.Concat(req.Entrypoint[1:], req.Cmd)
+	}
+	return req.Cmd
 }
 
 // EnvMap converts Docker's KEY=value entries to the environment used for flag lookup.
@@ -146,7 +152,7 @@ func Last(args []string, name string) (string, bool) {
 	return vals[len(vals)-1], true
 }
 
-// expandedArgs expands environment placeholders in arguments once
+// expandedArgs expands environment placeholders in arguments
 // before parsing flags, even when -envflag.enable is off. Empty arguments
 // are discarded. Docker receives the original arguments unchanged.
 func expandedArgs(req *testcontainers.GenericContainerRequest) []string {
@@ -166,17 +172,34 @@ func HasPlaceholder(value string) bool {
 	return placeholder.MatchString(value)
 }
 
-// expandValue substitutes known placeholders once and leaves unknown ones intact.
+// expandValue resolves nested environment references, leaving unknown or cyclic references intact.
 func expandValue(value string, env map[string]string) string {
 	if !strings.Contains(value, "%{") {
 		return value
 	}
-	return placeholder.ReplaceAllStringFunc(value, func(token string) string {
-		if replacement, ok := env[token[2:len(token)-1]]; ok {
+	visiting := make(map[string]bool)
+	// Bound work for branching references as well as cycles.
+	remaining := 4096
+	var resolve func(string) string
+	resolve = func(token string) string {
+		key := token[2 : len(token)-1]
+		replacement, ok := env[key]
+		if !ok {
+			return token
+		}
+		if !strings.Contains(replacement, "%{") {
 			return replacement
 		}
-		return token
-	})
+		if visiting[key] || remaining == 0 {
+			return token
+		}
+		remaining--
+		visiting[key] = true
+		expanded := placeholder.ReplaceAllStringFunc(replacement, resolve)
+		delete(visiting, key)
+		return expanded
+	}
+	return placeholder.ReplaceAllStringFunc(value, resolve)
 }
 
 // ScalarValue returns the last command-line value of a scalar flag, including

@@ -99,6 +99,14 @@ func TestRun_authConfigPath(t *testing.T) {
 			wantError: true,
 		},
 		{
+			name: "retained-via-entrypoint",
+			opts: []testcontainers.ContainerCustomizer{
+				vmauth.WithUser("alice", "secret", backendURL),
+				testcontainers.WithCmd("-dryRun"),
+				testcontainers.WithEntrypoint("/vmauth-prod", "-auth.config="+authConfigPath),
+			},
+		},
+		{
 			name: "retained-via-environment",
 			opts: []testcontainers.ContainerCustomizer{
 				vmauth.WithAuthConfig(strings.NewReader("{}")),
