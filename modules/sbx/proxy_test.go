@@ -388,6 +388,7 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	t.Setenv("DOCKER_TLS_VERIFY", "")
 	t.Setenv("TESTCONTAINERS_PROVIDER", "docker")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
+	t.Setenv("TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX", "")
 	provider, err := testcontainers.NewDockerProvider()
 	if err != nil {
 		t.Fatal(err)
