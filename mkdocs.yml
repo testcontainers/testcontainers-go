@@ -163,6 +163,7 @@ nav:
         - modules/valkey.md
         - modules/vault.md
         - modules/vearch.md
+        - modules/victoriastack.md
         - modules/weaviate.md
         - modules/yugabytedb.md
     - System Requirements:

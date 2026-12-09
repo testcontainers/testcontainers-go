@@ -1,0 +1,5 @@
+- action: drop
+  source_labels: [env]
+  regex: dev
+- target_label: relabeled
+  replacement: "yes"
