@@ -380,6 +380,9 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	})
 	t.Cleanup(release)
 
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("DOCKER_HOST", proxy.Host())
 	t.Setenv("DOCKER_API_VERSION", "1.45")
 	t.Setenv("DOCKER_TLS_VERIFY", "")
