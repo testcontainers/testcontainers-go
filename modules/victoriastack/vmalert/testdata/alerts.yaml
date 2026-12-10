@@ -1,0 +1,10 @@
+groups:
+  - name: alerting
+    interval: 1s
+    rules:
+      - alert: AlwaysFiring
+        expr: vector(1) > 0
+        labels:
+          severity: test
+        annotations:
+          summary: "always firing with value {{ $value }}"

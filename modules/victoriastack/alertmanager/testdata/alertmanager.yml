@@ -1,0 +1,6 @@
+# Routes every alert to the "file-receiver" receiver, which has no
+# integrations: alerts are only visible through the API.
+route:
+  receiver: file-receiver
+receivers:
+  - name: file-receiver

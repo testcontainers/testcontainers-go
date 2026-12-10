@@ -354,6 +354,10 @@
             "path": "../modules/vearch"
         },
         {
+            "name": "module / victoriastack",
+            "path": "../modules/victoriastack"
+        },
+        {
             "name": "module / weaviate",
             "path": "../modules/weaviate"
         },

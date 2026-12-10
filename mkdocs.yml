@@ -163,6 +163,7 @@ nav:
         - modules/valkey.md
         - modules/vault.md
         - modules/vearch.md
+        - modules/victoriastack.md
         - modules/weaviate.md
         - modules/yugabytedb.md
     - System Requirements:
@@ -179,6 +180,7 @@ nav:
             - system_requirements/ci/tekton.md
             - system_requirements/ci/travis.md
         - system_requirements/using_colima.md
+        - system_requirements/using_kiri.md
         - system_requirements/using_podman.md
         - system_requirements/using_sbx.md
         - system_requirements/rancher.md
