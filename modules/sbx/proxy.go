@@ -40,7 +40,7 @@ type dockerProxyServer struct {
 	connectionsMu  sync.Mutex
 	connections    map[net.Conn]http.ConnState
 	pendingNamesMu sync.Mutex
-	pendingNames   map[string]struct{}
+	pendingNames   map[string]chan struct{}
 	serveErr       chan error
 	closeOnce      sync.Once
 	closed         chan struct{}
@@ -93,7 +93,7 @@ func newDockerProxy(ctx context.Context, runtime sandboxRuntime) (proxyServer, e
 		runtime: runtime, transport: transport, ports: ports,
 		mounts: mounts, host: "tcp://" + listener.Addr().String(),
 		cancel: cancel, connections: make(map[net.Conn]http.ConnState),
-		pendingNames: make(map[string]struct{}),
+		pendingNames: make(map[string]chan struct{}),
 		serveErr:     make(chan error, 1), closed: make(chan struct{}),
 	}
 	trackedListener := &connectionTrackingListener{Listener: listener, onClose: p.forgetConnection}
@@ -261,13 +261,22 @@ func (p *dockerProxyServer) prepareCreate(request *http.Request, apiPrefix strin
 	containerName := strings.TrimPrefix(request.URL.Query().Get("name"), "/")
 	var releaseName func()
 	if containerName != "" {
-		if !p.claimPendingName(containerName) {
-			return nil, &dockerStatusError{
-				status:  http.StatusConflict,
-				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by another container being created. You have to remove (or rename) that container to be able to reuse that name.", containerName),
+		// Another create may be holding the name.  Wait for it to finish so a
+		// failed create lets this request proceed with the same name instead of
+		// returning a conflict for a container which may never be created.
+		for {
+			pending, claimed := p.claimPendingName(containerName)
+			if claimed {
+				releaseName = func() { p.releasePendingName(containerName) }
+				break
+			}
+			select {
+			case <-pending:
+				continue
+			case <-request.Context().Done():
+				return nil, fmt.Errorf("wait for container name %q: %w", containerName, request.Context().Err())
 			}
 		}
-		releaseName = func() { p.releasePendingName(containerName) }
 		if existing, inspectErr := p.ports.engine.inspect(request.Context(), containerName); inspectErr == nil && existing != nil && strings.TrimPrefix(existing.Name, "/") == containerName {
 			releaseName()
 			return nil, &dockerStatusError{
@@ -486,19 +495,23 @@ func (c *connectionTrackingConn) CloseWrite() error {
 	return closer.CloseWrite()
 }
 
-func (p *dockerProxyServer) claimPendingName(name string) bool {
+func (p *dockerProxyServer) claimPendingName(name string) (<-chan struct{}, bool) {
 	p.pendingNamesMu.Lock()
 	defer p.pendingNamesMu.Unlock()
-	if _, exists := p.pendingNames[name]; exists {
-		return false
+	if pending, exists := p.pendingNames[name]; exists {
+		return pending, false
 	}
-	p.pendingNames[name] = struct{}{}
-	return true
+	pending := make(chan struct{})
+	p.pendingNames[name] = pending
+	return pending, true
 }
 
 func (p *dockerProxyServer) releasePendingName(name string) {
 	p.pendingNamesMu.Lock()
-	delete(p.pendingNames, name)
+	if pending, exists := p.pendingNames[name]; exists {
+		delete(p.pendingNames, name)
+		close(pending)
+	}
 	p.pendingNamesMu.Unlock()
 }
 

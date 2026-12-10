@@ -325,6 +325,8 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseCreate) }) }
 	var lookups atomic.Int32
+	var createdMu sync.Mutex
+	created := false
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch strings.TrimPrefix(r.URL.Path, "/v1.45") {
@@ -335,7 +337,6 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 			_, _ = w.Write([]byte(`{}`))
 		case "/containers/json":
 			if r.URL.Query().Get("filters") != "" && lookups.Add(1) > 1 {
-				release()
 				<-createFinished
 				_, _ = w.Write([]byte(`[{"Id":"abcdef0123456789","Names":["/reaper_session"],"Image":"testcontainers/ryuk:0.14.0","State":"running"}]`))
 				return
@@ -349,13 +350,23 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 		case "/images/testcontainers/ryuk:0.14.0/json":
 			_, _ = w.Write([]byte(`{"Config":{}}`))
 		case "/containers/reaper_session/json":
-			http.NotFound(w, r)
+			createdMu.Lock()
+			exists := created
+			createdMu.Unlock()
+			if !exists {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"Id":"abcdef0123456789","Name":"/reaper_session","Config":{},"State":{"Status":"running","Running":true}}`))
 		case "/containers/abcdef0123456789/json":
 			_, _ = w.Write([]byte(`{"Id":"abcdef0123456789","Name":"/reaper_session","Config":{},"State":{"Status":"running","Running":true}}`))
 		case "/containers/create":
 			f.record("docker POST /containers/create")
 			close(createStarted)
 			<-releaseCreate
+			createdMu.Lock()
+			created = true
+			createdMu.Unlock()
 			close(createFinished)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"abcdef0123456789","Warnings":[]}`))
@@ -386,6 +397,7 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	t.Setenv("DOCKER_HOST", proxy.Host())
 	t.Setenv("DOCKER_API_VERSION", "1.45")
 	t.Setenv("DOCKER_TLS_VERIFY", "")
+	t.Setenv("DOCKER_CERT_PATH", "")
 	t.Setenv("TESTCONTAINERS_PROVIDER", "docker")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
 	t.Setenv("TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX", "")
@@ -413,6 +425,7 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for the winning create")
 	}
+	time.AfterFunc(100*time.Millisecond, release)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -427,6 +440,111 @@ func TestProxyPendingNameConflictCanBeReused(t *testing.T) {
 	}
 	if status := <-winnerStatus; status != http.StatusCreated {
 		t.Fatalf("winner create: expected 201 Created, got %d", status)
+	}
+}
+
+func TestProxyPendingNameRetriesAfterFailedCreate(t *testing.T) {
+	f := newFakeSandbox(t)
+	createStarted := make(chan struct{})
+	releaseCreate := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseCreate) }) }
+	var creates atomic.Int32
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch strings.TrimPrefix(r.URL.Path, "/v1.45") {
+		case "/containers/json":
+			_, _ = w.Write([]byte("[]"))
+		case "/events":
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/networks":
+			_, _ = w.Write([]byte(`[{"Name":"bridge","Id":"bridge-id"}]`))
+		case "/images/testcontainers/ryuk:0.14.0/json":
+			_, _ = w.Write([]byte(`{"Config":{}}`))
+		case "/containers/create":
+			f.record("docker POST /containers/create")
+			if creates.Add(1) == 1 {
+				close(createStarted)
+				<-releaseCreate
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"message":"create failed"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Id":"retry-id","Warnings":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(backend.Close)
+	u, _ := url.Parse(backend.URL)
+	runtime := f.runtime(t)
+	runtime.dockerURL = u
+	proxy, err := newDockerProxy(context.Background(), runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := proxy.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Cleanup(release)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	createURL := "http://" + strings.TrimPrefix(proxy.Host(), "tcp://") + "/v1.45/containers/create?name=retry_session"
+	requestBody := `{"Image":"testcontainers/ryuk:0.14.0"}`
+
+	firstStatus := make(chan int, 1)
+	go func() {
+		resp, err := client.Post(createURL, "application/json", strings.NewReader(requestBody))
+		if err != nil {
+			t.Errorf("first create failed: %v", err)
+			firstStatus <- 0
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		firstStatus <- resp.StatusCode
+	}()
+	select {
+	case <-createStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the first create to reach Docker")
+	}
+
+	// The second request must wait for the first one instead of returning a
+	// conflict for a container which may never be created.
+	secondStatus := make(chan int, 1)
+	go func() {
+		resp, err := client.Post(createURL, "application/json", strings.NewReader(requestBody))
+		if err != nil {
+			t.Errorf("second create failed: %v", err)
+			secondStatus <- 0
+			return
+		}
+		_, _ = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		secondStatus <- resp.StatusCode
+	}()
+	select {
+	case status := <-secondStatus:
+		t.Fatalf("second create returned %d before the first one finished", status)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+	if status := <-firstStatus; status != http.StatusInternalServerError {
+		t.Fatalf("first create: expected 500, got %d", status)
+	}
+	if status := <-secondStatus; status != http.StatusCreated {
+		t.Fatalf("second create: expected 201 after the first failed, got %d", status)
+	}
+	if got := creates.Load(); got != 2 {
+		t.Fatalf("expected Docker to see two create attempts, got %d", got)
 	}
 }
 
@@ -520,6 +638,7 @@ func testProxyConcurrentDuplicateName(t *testing.T, blockInspection bool) {
 	// Launch concurrent duplicate creates while the winner is still in flight.
 	const duplicates = 7
 	var wg sync.WaitGroup
+	var completed atomic.Int32
 	statuses := make([]int, duplicates)
 	for i := range duplicates {
 		wg.Add(1)
@@ -533,20 +652,26 @@ func testProxyConcurrentDuplicateName(t *testing.T, blockInspection bool) {
 			_, _ = io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			statuses[idx] = resp.StatusCode
+			completed.Add(1)
 		}(i)
 	}
 
-	// All duplicate creates must fail fast with 409 before the winner finishes.
-	wg.Wait()
-	for i, status := range statuses {
-		if status != http.StatusConflict {
-			t.Fatalf("duplicate create %d: expected 409 Conflict, got %d", i, status)
-		}
+	// Duplicates wait for the winner instead of racing it, so none of them may
+	// return while the winner is still blocked in Docker.
+	time.Sleep(100 * time.Millisecond)
+	if got := completed.Load(); got != 0 {
+		t.Fatalf("%d duplicate creates returned before the winner finished", got)
 	}
 
 	release()
 	if status := <-winnerStatus; status != http.StatusCreated {
 		t.Fatalf("winner create: expected 201 Created, got %d", status)
+	}
+	wg.Wait()
+	for i, status := range statuses {
+		if status != http.StatusConflict {
+			t.Fatalf("duplicate create %d: expected 409 Conflict, got %d", i, status)
+		}
 	}
 
 	publishCount, unpublishCount, createCount := 0, 0, 0
