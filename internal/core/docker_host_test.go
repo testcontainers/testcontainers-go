@@ -346,6 +346,7 @@ func (m mockCli) Info(context.Context, client.InfoOptions) (client.SystemInfoRes
 
 func TestExtractDockerHostDoesNotCacheFailures(t *testing.T) {
 	isolateRuntimeRegistry(t)
+	require.NoError(t, SelectRuntime("docker"))
 	setupTestcontainersProperties(t, "")
 	t.Setenv("DOCKER_HOST", "tcp://127.0.0.1:12345")
 
@@ -362,6 +363,7 @@ func TestExtractDockerHostDoesNotCacheFailures(t *testing.T) {
 
 func TestExtractDockerSocketReturnsErrorWithoutCaching(t *testing.T) {
 	isolateRuntimeRegistry(t)
+	require.NoError(t, SelectRuntime("docker"))
 	setupTestcontainersProperties(t, "")
 	t.Cleanup(resetSocketOverrideFn)
 	os.Unsetenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE")
