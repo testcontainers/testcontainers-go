@@ -125,7 +125,7 @@ func TestDockerComposeAPIWithRunServicesAndServiceBuildContext(t *testing.T) {
 
 	err = compose.
 		WaitForService("app", wait.ForHTTP("/env").WithPort("8080/tcp")).
-		Up(ctx, Wait(true), RunServices("app"))
+		Up(ctx, Wait(true), RunServices("app", "app"))
 	cleanup(t, compose)
 	require.NoError(t, err, "compose.Up()")
 

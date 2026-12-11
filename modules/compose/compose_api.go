@@ -309,7 +309,6 @@ func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err erro
 	}
 
 	upOptions := stackUpOptions{
-		Services:             d.project.ServiceNames(),
 		Recreate:             api.RecreateDiverged,
 		RecreateDependencies: api.RecreateDiverged,
 		Project:              d.project,
@@ -319,18 +318,19 @@ func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err erro
 		opts[i].applyToStackUp(&upOptions)
 	}
 
-	if len(upOptions.Services) != len(d.project.Services) {
+	if len(upOptions.Services) > 0 {
 		// Disable (rather than delete) the non-selected services so a selected
 		// service's `service:` additional build-contexts stay resolvable at build
 		// time; only the selected services are created and started.
 		// IgnoreDependencies excludes their runtime depends_on from the selection.
-		d.project, err = d.project.WithSelectedServices(upOptions.Services, types.IgnoreDependencies)
+		selected, err := d.project.WithSelectedServices(upOptions.Services, types.IgnoreDependencies)
 		if err != nil {
-			return err
+			return fmt.Errorf("select compose services: %w", err)
 		}
-		// WithSelectedServices returns a new project; point the up options at it too.
-		upOptions.Project = d.project
+		d.project = selected
+		upOptions.Project = selected
 	}
+	upOptions.Services = d.project.ServiceNames()
 
 	err = d.composeService.Up(ctx, d.project, api.UpOptions{
 		Create: api.CreateOptions{
