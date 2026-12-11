@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -169,8 +169,17 @@ func (r *reaperSpawner) port() network.Port {
 	return defaultReaperPort
 }
 
-// backoff returns a backoff policy for the reaper spawner.
+// retryOptions returns the retry options for the reaper spawner.
 // It will take at most 20 seconds, doing each attempt every 100ms - 250ms.
+func (r *reaperSpawner) retryOptions() []backoff.RetryOption {
+	return []backoff.RetryOption{
+		backoff.WithBackOff(r.backoff()),
+		backoff.WithMaxElapsedTime(time.Second * 20),
+	}
+}
+
+// backoff returns a backoff policy for the reaper spawner, doing each attempt
+// every 100ms - 250ms.
 func (r *reaperSpawner) backoff() *backoff.ExponentialBackOff {
 	// We want random intervals between 100ms and 250ms for concurrent executions
 	// to not be synchronized: it could be the case that multiple executions of this
@@ -183,10 +192,7 @@ func (r *reaperSpawner) backoff() *backoff.ExponentialBackOff {
 		Multiplier:          backoff.DefaultMultiplier,
 		// Adjust MaxInterval to compensate for randomization factor which can be added to
 		// returned interval so we have a maximum of 250ms.
-		MaxInterval:    time.Duration(float64(time.Millisecond*250) * backoff.DefaultRandomizationFactor),
-		MaxElapsedTime: time.Second * 20,
-		Stop:           backoff.Stop,
-		Clock:          backoff.SystemClock,
+		MaxInterval: time.Duration(float64(time.Millisecond*250) * backoff.DefaultRandomizationFactor),
 	}
 	b.Reset()
 
@@ -242,7 +248,7 @@ func (r *reaperSpawner) lookupContainer(ctx context.Context, sessionID string, p
 	}
 	daemonNow := daemonClock(ctx, system)
 
-	return backoff.RetryWithData(
+	return retry(ctx,
 		func() (*DockerContainer, error) {
 			resp, err := p.client.ContainerList(ctx, opts)
 			if err != nil {
@@ -285,7 +291,7 @@ func (r *reaperSpawner) lookupContainer(ctx context.Context, sessionID string, p
 				return nil, fmt.Errorf("container not healthy: %s", ctr.healthStatus)
 			}
 		},
-		backoff.WithContext(r.backoff(), ctx),
+		r.retryOptions()...,
 	)
 }
 
@@ -454,10 +460,7 @@ func (r *reaperSpawner) reaper(ctx context.Context, sessionID string, provider R
 	r.mtx.Lock()
 	defer r.mtx.Unlock()
 
-	return backoff.RetryWithData(
-		r.retryLocked(ctx, sessionID, provider),
-		backoff.WithContext(r.backoff(), ctx),
-	)
+	return retry(ctx, r.retryLocked(ctx, sessionID, provider), r.retryOptions()...)
 }
 
 // retryLocked returns a function that can be used to create or reuse a reaper container.

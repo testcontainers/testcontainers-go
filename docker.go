@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/moby/moby/api/pkg/authconfig"
@@ -1097,7 +1097,7 @@ var _ ContainerProvider = (*DockerProvider)(nil)
 // BuildImage will build and image from context and Dockerfile, then return the tag
 func (p *DockerProvider) BuildImage(ctx context.Context, img ImageBuildInfo) (string, error) {
 	var buildOptions client.ImageBuildOptions
-	resp, err := backoff.RetryNotifyWithData(
+	resp, err := retry(ctx,
 		func() (client.ImageBuildResult, error) {
 			var err error
 			buildOptions, err = img.BuildOptions()
@@ -1117,10 +1117,9 @@ func (p *DockerProvider) BuildImage(ctx context.Context, img ImageBuildInfo) (st
 
 			return resp, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			p.Logger.Printf("Failed to build image: %s, will retry", err)
-		},
+		}),
 	)
 	if err != nil {
 		return "", err // Error is already wrapped.
@@ -1418,7 +1417,7 @@ func (p *DockerProvider) findContainerByName(ctx context.Context, name string) (
 }
 
 func (p *DockerProvider) waitContainerCreation(ctx context.Context, name string) (*container.Summary, error) {
-	return backoff.RetryNotifyWithData(
+	return retry(ctx,
 		func() (*container.Summary, error) {
 			c, err := p.findContainerByName(ctx, name)
 			if err != nil {
@@ -1433,13 +1432,12 @@ func (p *DockerProvider) waitContainerCreation(ctx context.Context, name string)
 			}
 			return c, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, duration time.Duration) {
+		backoff.WithNotify(func(err error, duration time.Duration) {
 			if errdefs.IsNotFound(err) {
 				return
 			}
 			p.Logger.Printf("Waiting for container. Got an error: %v; Retrying in %d seconds", err, duration/time.Second)
-		},
+		}),
 	)
 }
 
@@ -1558,24 +1556,22 @@ func (p *DockerProvider) attemptToPullImage(ctx context.Context, tag string, pul
 		}
 	}
 
-	var pull client.ImagePullResponse
-	err = backoff.RetryNotify(
-		func() error {
-			pull, err = p.client.ImagePull(ctx, tag, pullOpt)
+	pull, err := retry(ctx,
+		func() (client.ImagePullResponse, error) {
+			pull, err := p.client.ImagePull(ctx, tag, pullOpt)
 			if err != nil {
 				if isPermanentClientError(err) {
-					return backoff.Permanent(err)
+					return nil, backoff.Permanent(err)
 				}
-				return err
+				return nil, err
 			}
 			defer p.Close()
 
-			return nil
+			return pull, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			p.Logger.Printf("Failed to pull image: %s, will retry", err)
-		},
+		}),
 	)
 	if err != nil {
 		return err

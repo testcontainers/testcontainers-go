@@ -8,7 +8,7 @@ import (
 
 	ch "github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/stretchr/testify/require"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -247,7 +247,7 @@ func TestClickHouseWithZookeeper(t *testing.T) {
 
 func performReplicatedCRUD(t *testing.T, conn driver.Conn) ([]Test, error) {
 	t.Helper()
-	return backoff.RetryNotifyWithData(
+	return backoff.Retry(context.Background(),
 		func() ([]Test, error) {
 			err := conn.Exec(context.Background(), "CREATE TABLE replicated_test_table (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/mdb.data_transfer_cp_cdc', '{replica}') PRIMARY KEY (id) ORDER BY (id) SETTINGS index_granularity = 8192;")
 			if err != nil {
@@ -277,16 +277,15 @@ func performReplicatedCRUD(t *testing.T, conn driver.Conn) ([]Test, error) {
 			}
 			return res, nil
 		},
-		backoff.NewExponentialBackOff(),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			t.Log(err)
-		},
+		}),
 	)
 }
 
 func performCRUD(t *testing.T, conn driver.Conn) ([]Test, error) {
 	t.Helper()
-	return backoff.RetryNotifyWithData(
+	return backoff.Retry(context.Background(),
 		func() ([]Test, error) {
 			err := conn.Exec(context.Background(), "create table if not exists test_table (id UInt64) engine = MergeTree PRIMARY KEY (id) ORDER BY (id) SETTINGS index_granularity = 8192;")
 			if err != nil {
@@ -300,10 +299,9 @@ func performCRUD(t *testing.T, conn driver.Conn) ([]Test, error) {
 
 			return getAllRows(conn)
 		},
-		backoff.NewExponentialBackOff(),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			t.Log(err)
-		},
+		}),
 	)
 }
 
