@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -555,8 +555,7 @@ func Test_ReaperFromContainerStopped(t *testing.T) {
 		require.Less(t, time.Since(start), time.Second*30, "should fail well before the startup timeout")
 		require.True(t, errdefs.IsNotFound(err), "expected a not found error, got: %v", err)
 
-		var permanent *backoff.PermanentError
-		require.NotErrorAs(t, spawner.retryError(err), &permanent, "error should be retryable")
+		require.NotErrorIs(t, spawner.retryError(err), backoff.ErrPermanent, "error should be retryable")
 	}
 
 	t.Run("before-wait", func(t *testing.T) {
@@ -794,8 +793,7 @@ func Test_ReaperFromContainerNotReady(t *testing.T) {
 		require.Less(t, time.Since(start), time.Second*5, "should give up once the ready timeout has passed")
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 
-		var permanent *backoff.PermanentError
-		require.NotErrorAs(t, spawner.retryError(err), &permanent, "error should be retryable")
+		require.NotErrorIs(t, spawner.retryError(err), backoff.ErrPermanent, "error should be retryable")
 	case <-time.After(time.Second * 10):
 		t.Fatal("fromContainer should give up once the ready timeout has passed")
 	}
@@ -1106,8 +1104,7 @@ func Test_ReaperRecreatedWhenRemovedDuringInspect(t *testing.T) {
 	_, err := spawner.retryLocked(context.Background(), testSessionID, newMockReaperProvider(config.Config{}))()
 	require.ErrorIs(t, err, errPodmanRemovedDuringInspect)
 
-	var permanent *backoff.PermanentError
-	require.NotErrorAs(t, err, &permanent, "error should be retryable")
+	require.NotErrorIs(t, err, backoff.ErrPermanent, "error should be retryable")
 	require.Nil(t, spawner.instance, "the removed reaper should be forgotten")
 }
 
@@ -1153,8 +1150,7 @@ func Test_ReaperRecreatedWhenNotAcknowledging(t *testing.T) {
 	_, err := spawner.retryLocked(context.Background(), testSessionID, newMockReaperProvider(config.Config{}))()
 	require.ErrorIs(t, err, io.EOF)
 
-	var permanent *backoff.PermanentError
-	require.NotErrorAs(t, err, &permanent, "error should be retryable")
+	require.NotErrorIs(t, err, backoff.ErrPermanent, "error should be retryable")
 	require.Nil(t, spawner.instance, "the reaper should be forgotten")
 	require.True(t, ctr.terminated.Load(), "the reaper should be terminated")
 }
@@ -1422,8 +1418,7 @@ func Test_RemoveStaleReaper(t *testing.T) {
 		err = removeStaleReaper(ctx, cli, id)
 		require.Error(t, err, "a started reaper should not be removed")
 
-		var permanent *backoff.PermanentError
-		require.NotErrorAs(t, err, &permanent, "the lookup should retry and see the reaper is running")
+		require.NotErrorIs(t, err, backoff.ErrPermanent, "the lookup should retry and see the reaper is running")
 
 		inspect, err := cli.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 		require.NoError(t, err, "started reaper container should not have been removed")
@@ -2066,8 +2061,7 @@ func Test_RyukHandshake(t *testing.T) {
 		require.Less(t, time.Since(start), time.Millisecond*400, "a reaper whose port isn't published should fail straight away")
 		require.ErrorIs(t, err, errReaperPortNotPublished)
 
-		var permanent *backoff.PermanentError
-		require.NotErrorAs(t, newReaperSpawner().retryError(err), &permanent, "error should be retryable")
+		require.NotErrorIs(t, newReaperSpawner().retryError(err), backoff.ErrPermanent, "error should be retryable")
 	})
 }
 
@@ -2733,12 +2727,10 @@ func TestSpawnerRetryError(t *testing.T) {
 			gotErr := spawner.retryError(tt.err)
 			require.Error(t, gotErr, "should not return nil")
 
-			permanentError := &backoff.PermanentError{}
-			isPermanent := errors.As(gotErr, &permanentError)
 			if tt.permanent {
-				require.True(t, isPermanent, "the error should be a PermanentError")
+				require.ErrorIs(t, gotErr, backoff.ErrPermanent, "the error should be permanent")
 			} else {
-				require.False(t, isPermanent, "the error should not be a PermanentError")
+				require.NotErrorIs(t, gotErr, backoff.ErrPermanent, "the error should not be permanent")
 			}
 		})
 	}
