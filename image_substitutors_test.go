@@ -27,6 +27,14 @@ func TestCustomHubSubstitutor(t *testing.T) {
 
 		require.Equalf(t, "quay.io/foo/foo:latest", img, "expected quay.io/foo/foo:latest, got %s", img)
 	})
+	t.Run("should not substitute the image if it explicitly includes docker.io", func(t *testing.T) {
+		s := NewCustomHubSubstitutor("quay.io")
+
+		img, err := s.Substitute("docker.io/foo/foo:latest")
+		require.NoError(t, err)
+
+		require.Equalf(t, "docker.io/foo/foo:latest", img, "expected docker.io/foo/foo:latest, got %s", img)
+	})
 	t.Run("should not substitute the image if hub image name prefix config exist", func(t *testing.T) {
 		t.Cleanup(config.Reset)
 		config.Reset()
@@ -85,6 +93,24 @@ func TestPrependHubRegistrySubstitutor(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Equalf(t, "quay.io/foo:latest", img, "expected quay.io/foo:latest, got %s", img)
+		})
+
+		t.Run("explicitly including docker.io", func(t *testing.T) {
+			s := newPrependHubRegistry("my-registry")
+
+			img, err := s.Substitute("docker.io/foo:latest")
+			require.NoError(t, err)
+
+			require.Equalf(t, "docker.io/foo:latest", img, "expected docker.io/foo:latest, got %s", img)
+		})
+
+		t.Run("explicitly including DOCKER.IO", func(t *testing.T) {
+			s := newPrependHubRegistry("my-registry")
+
+			img, err := s.Substitute("DOCKER.IO/foo:latest")
+			require.NoError(t, err)
+
+			require.Equalf(t, "DOCKER.IO/foo:latest", img, "expected DOCKER.IO/foo:latest, got %s", img)
 		})
 
 		t.Run("explicitly including registry.hub.docker.com/library", func(t *testing.T) {

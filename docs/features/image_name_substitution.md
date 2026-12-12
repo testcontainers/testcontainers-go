@@ -45,7 +45,7 @@ _Testcontainers for Go_ will automatically apply the prefix to every image that 
 _Testcontainers for Go_ will not apply the prefix to:
 
 * non-Hub image names (e.g. where another registry is set)
-* Docker Hub image names where the hub registry is explicitly part of the name (i.e. anything with a `registry.hub.docker.com` host part)
+* Docker Hub image names where the hub registry is explicitly part of the name (i.e. anything with a `docker.io` or `registry.hub.docker.com` host part)
 
 ## Developing a custom function for transforming image names on the fly
 
