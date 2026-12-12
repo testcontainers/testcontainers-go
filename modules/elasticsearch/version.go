@@ -14,7 +14,7 @@ func isOSS(image string) bool {
 
 // isAtLeastVersion returns true if the base image (without tag) is in a version or above
 func isAtLeastVersion(image string, major int) bool {
-	parts := strings.Split(image, ":")
+	parts := strings.Split(strings.Split(image, "@")[0], ":")
 	version := parts[len(parts)-1]
 
 	if version == "latest" {
