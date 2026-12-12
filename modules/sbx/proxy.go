@@ -37,13 +37,22 @@ type dockerProxyServer struct {
 
 	cancel context.CancelFunc
 
-	connectionsMu sync.Mutex
-	connections   map[net.Conn]http.ConnState
-	serveErr      chan error
-	closeOnce     sync.Once
-	closed        chan struct{}
-	closeErr      error
+	connectionsMu  sync.Mutex
+	connections    map[net.Conn]http.ConnState
+	pendingNamesMu sync.Mutex
+	pendingNames   map[string]chan struct{}
+	serveErr       chan error
+	closeOnce      sync.Once
+	closed         chan struct{}
+	closeErr       error
 }
+
+type dockerStatusError struct {
+	status  int
+	message string
+}
+
+func (e *dockerStatusError) Error() string { return e.message }
 
 type proxyOperation interface {
 	onResponse(*http.Response) error
@@ -84,7 +93,8 @@ func newDockerProxy(ctx context.Context, runtime sandboxRuntime) (proxyServer, e
 		runtime: runtime, transport: transport, ports: ports,
 		mounts: mounts, host: "tcp://" + listener.Addr().String(),
 		cancel: cancel, connections: make(map[net.Conn]http.ConnState),
-		serveErr: make(chan error, 1), closed: make(chan struct{}),
+		pendingNames: make(map[string]chan struct{}),
+		serveErr:     make(chan error, 1), closed: make(chan struct{}),
 	}
 	trackedListener := &connectionTrackingListener{Listener: listener, onClose: p.forgetConnection}
 	p.listener = trackedListener
@@ -136,7 +146,12 @@ func (p *dockerProxyServer) ServeHTTP(writer http.ResponseWriter, request *http.
 	case routeCreate:
 		operation, err := p.prepareCreate(request, route.apiPrefix)
 		if err != nil {
-			writeDockerError(writer, http.StatusBadRequest, err)
+			status := http.StatusBadRequest
+			var statusErr *dockerStatusError
+			if errors.As(err, &statusErr) {
+				status = statusErr.status
+			}
+			writeDockerError(writer, status, err)
 			return
 		}
 		request = request.WithContext(context.WithValue(request.Context(), proxyOperationContextKey{}, operation))
@@ -243,12 +258,51 @@ func (p *dockerProxyServer) prepareCreate(request *http.Request, apiPrefix strin
 		return nil, err
 	}
 
+	containerName := strings.TrimPrefix(request.URL.Query().Get("name"), "/")
+	var releaseName func()
+	if containerName != "" {
+		// Another create may be holding the name.  Wait for it to finish so a
+		// failed create lets this request proceed with the same name instead of
+		// returning a conflict for a container which may never be created.
+		for {
+			pending, claimed := p.claimPendingName(containerName)
+			if claimed {
+				releaseName = func() { p.releasePendingName(containerName) }
+				break
+			}
+			select {
+			case <-pending:
+				continue
+			case <-request.Context().Done():
+				return nil, fmt.Errorf("wait for container name %q: %w", containerName, request.Context().Err())
+			}
+		}
+		if existing, inspectErr := p.ports.engine.inspect(request.Context(), containerName); inspectErr == nil && existing != nil && strings.TrimPrefix(existing.Name, "/") == containerName {
+			releaseName()
+			return nil, &dockerStatusError{
+				status:  http.StatusConflict,
+				message: fmt.Sprintf("Conflict. The container name \"/%s\" is already in use by container %q. You have to remove (or rename) that container to be able to reuse that name.", containerName, existing.ID),
+			}
+		}
+	}
+
 	prepared, err := p.ports.prepareCreate(request.Context(), bindings)
 	if err != nil {
+		if releaseName != nil {
+			releaseName()
+		}
 		return nil, err
 	}
-	operation := &createOperation{manager: p.ports, token: prepared.Token, containerName: request.URL.Query().Get("name")}
+	operation := &createOperation{
+		manager:       p.ports,
+		token:         prepared.Token,
+		containerName: containerName,
+		onDone:        releaseName,
+	}
 	abort := func(cause error) (*createOperation, error) {
+		if releaseName != nil {
+			releaseName()
+		}
 		cleanupCtx, cancel := freshProxyContext()
 		cleanupErr := p.ports.abortCreate(cleanupCtx, prepared.Token, false)
 		cancel()
@@ -441,16 +495,44 @@ func (c *connectionTrackingConn) CloseWrite() error {
 	return closer.CloseWrite()
 }
 
+func (p *dockerProxyServer) claimPendingName(name string) (<-chan struct{}, bool) {
+	p.pendingNamesMu.Lock()
+	defer p.pendingNamesMu.Unlock()
+	if pending, exists := p.pendingNames[name]; exists {
+		return pending, false
+	}
+	pending := make(chan struct{})
+	p.pendingNames[name] = pending
+	return pending, true
+}
+
+func (p *dockerProxyServer) releasePendingName(name string) {
+	p.pendingNamesMu.Lock()
+	if pending, exists := p.pendingNames[name]; exists {
+		delete(p.pendingNames, name)
+		close(pending)
+	}
+	p.pendingNamesMu.Unlock()
+}
+
 type createOperation struct {
 	manager       *portManager
 	token         string
 	containerName string
+	onDone        func()
 	once          sync.Once
 	err           error
 }
 
+func (o *createOperation) finishName() {
+	if o.onDone != nil {
+		o.onDone()
+	}
+}
+
 func (o *createOperation) onResponse(response *http.Response) error {
 	o.once.Do(func() {
+		defer o.finishName()
 		switch {
 		case response.StatusCode == http.StatusCreated:
 			body, err := readBounded(response.Body, createResponseLimit)
@@ -487,7 +569,10 @@ func (o *createOperation) onResponse(response *http.Response) error {
 }
 
 func (o *createOperation) onTransportError(_ error) error {
-	o.once.Do(func() { o.err = o.abort(true, nil) })
+	o.once.Do(func() {
+		defer o.finishName()
+		o.err = o.abort(true, nil)
+	})
 	return o.err
 }
 
