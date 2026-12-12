@@ -2,6 +2,7 @@ package testcontainers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -30,6 +31,9 @@ var (
 	dockerInfoLock sync.Mutex
 )
 
+// errDockerSocketDiscovery marks the Info errors caused by failing to resolve the Docker socket.
+var errDockerSocketDiscovery = errors.New("failed to discover docker socket")
+
 // implements SystemAPIClient interface
 var _ client.SystemAPIClient = &DockerClient{}
 
@@ -52,8 +56,6 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 	if err != nil {
 		return res, fmt.Errorf("failed to retrieve docker info: %w", err)
 	}
-	dockerInfo = res
-	dockerInfoSet = true
 
 	infoMessage := `%v - Connected to docker: 
   Server Version: %v
@@ -67,11 +69,11 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
   Test ProcessID: %s
 `
 	infoLabels := ""
-	if len(dockerInfo.Info.Labels) > 0 {
+	if len(res.Info.Labels) > 0 {
 		infoLabels = `
   Labels:`
 		var infoLabelsSb72 strings.Builder
-		for _, lb := range dockerInfo.Info.Labels {
+		for _, lb := range res.Info.Labels {
 			infoLabelsSb72.WriteString("\n    " + lb)
 		}
 		infoLabels += infoLabelsSb72.String()
@@ -79,8 +81,17 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 
 	host, err := core.ExtractDockerHost(ctx)
 	if err != nil {
-		return dockerInfo, err
+		return res, err
 	}
+	socket, err := core.ExtractDockerSocket(ctx)
+	if err != nil {
+		return res, fmt.Errorf("%w: %w", errDockerSocketDiscovery, err)
+	}
+
+	// Cache the info only once the host and the socket are resolved, so a failure is retried.
+	dockerInfo = res
+	dockerInfoSet = true
+
 	log.Printf(infoMessage, packagePath,
 		dockerInfo.Info.ServerVersion,
 		c.ClientVersion(),
@@ -88,7 +99,7 @@ func (c *DockerClient) Info(ctx context.Context, options client.InfoOptions) (cl
 		infoLabels,
 		internal.Version,
 		host,
-		core.MustExtractDockerSocket(ctx),
+		socket,
 		c.config.SessionID,
 		bootstrap.ProcessID(),
 	)
@@ -133,6 +144,11 @@ func NewDockerClientWithOpts(ctx context.Context, opt ...client.Opt) (*DockerCli
 	}
 
 	if _, err = tcClient.Info(ctx, client.InfoOptions{}); err != nil {
+		if errors.Is(err, errDockerSocketDiscovery) {
+			// the legacy client below never contacts Docker, so it would hide this error
+			_ = tcClient.Close()
+			return nil, err
+		}
 		runtime, runtimeErr := core.Runtime(ctx)
 		if runtimeErr != nil || runtime.DockerHost != "" {
 			_ = tcClient.Close()
