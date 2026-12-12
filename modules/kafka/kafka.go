@@ -372,6 +372,10 @@ func validateKRaftVersion(fqName string) error {
 		return nil
 	}
 
+	if version == "latest" {
+		return nil
+	}
+
 	// semver requires the version to start with a "v"
 	if !strings.HasPrefix(version, "v") {
 		version = "v" + version
