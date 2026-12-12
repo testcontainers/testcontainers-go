@@ -237,7 +237,7 @@ func (hp *HostPortStrategy) WaitUntilReady(ctx context.Context, target StrategyT
 		return nil
 	}
 
-	if err = internalCheck(ctx, internalPort, target); err != nil {
+	if err = internalCheck(ctx, internalPort, target, waitInterval); err != nil {
 		switch {
 		case errors.Is(err, errShellNotExecutable):
 			log.Printf("Shell not executable in container, only external port validated")
@@ -296,7 +296,7 @@ func isRetryableDialErr(ctx context.Context, err error) bool {
 	return ctx.Err() == nil && errors.As(err, &ne) && ne.Timeout()
 }
 
-func internalCheck(ctx context.Context, internalPort network.Port, target StrategyTarget) error {
+func internalCheck(ctx context.Context, internalPort network.Port, target StrategyTarget, waitInterval time.Duration) error {
 	command := buildInternalCheckCommand(internalPort.Num())
 	for {
 		if ctx.Err() != nil {
@@ -320,6 +320,12 @@ func internalCheck(ctx context.Context, internalPort network.Port, target Strate
 			return errShellNotExecutable
 		case exitCmdNotFound:
 			return errShellNotFound
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(waitInterval):
 		}
 	}
 }
