@@ -174,6 +174,9 @@ if [[ "$operation" == local ]]; then
   version="$(read_version < internal/version.go)"
   [[ "${EXPECTED_RELEASE_VERSION:-$version}" == "$version" ]] ||
     fail "internal/version.go contains $version, expected $EXPECTED_RELEASE_VERSION."
+elif [[ "$operation" == build ]]; then
+  # GitHub keeps the dispatch SHA on a rerun, even after main has been bumped.
+  version="${2:-$(version_at "${GITHUB_SHA:-HEAD}")}"
 else
   version="${2:-}"
 fi
@@ -184,7 +187,7 @@ fi
 
 case "$operation" in
   local) local_release ;;
-  build) build_release "$3" ;;
+  build) build_release "${3:-${BUMP_TYPE:-minor}}" ;;
   push) push_release ;;
   proxy) warm_proxy ;;
   *) fail "Unknown release operation '$operation'." ;;

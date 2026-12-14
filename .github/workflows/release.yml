@@ -1,5 +1,5 @@
 name: Release Testcontainers for Go
-run-name: Release ${{ inputs.version }} (${{ inputs.operation }})
+run-name: Release (${{ inputs.operation }}, ${{ inputs.next_bump }} bump)
 
 on:
   workflow_dispatch:
@@ -9,10 +9,6 @@ on:
         type: choice
         options: [preview, publish]
         default: preview
-      version:
-        description: Release version from internal/version.go, with a v prefix
-        type: string
-        required: true
       next_bump:
         description: Next development version bump
         type: choice
@@ -64,7 +60,6 @@ jobs:
           cache: false
       - name: Preview release changes
         env:
-          EXPECTED_RELEASE_VERSION: ${{ inputs.version }}
           BUMP_TYPE: ${{ inputs.next_bump }}
         run: |
           DRY_RUN=true ./scripts/release.sh
@@ -100,12 +95,11 @@ jobs:
         id: build
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-          NEXT_BUMP: ${{ inputs.next_bump }}
+          BUMP_TYPE: ${{ inputs.next_bump }}
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          ./scripts/release.sh build "$VERSION" "$NEXT_BUMP"
+          ./scripts/release.sh build
       - name: Create release app token
         if: steps.build.outputs.needs_push == 'true'
         id: app
