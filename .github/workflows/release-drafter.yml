@@ -15,6 +15,10 @@ permissions:
 
 jobs:
   update_release_draft:
+    # Share the queue with release.yml so drafting cannot race publication.
+    concurrency:
+      group: testcontainers-go-release-notes
+      queue: max
     permissions:
       contents: write  # for release-drafter/release-drafter to create a github release
       pull-requests: write  # for release-drafter/release-drafter to add label to PR
