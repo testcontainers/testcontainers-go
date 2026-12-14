@@ -10,7 +10,7 @@ The active protections on `main` must allow the app to push the two release comm
 
 ## Cut a release
 
-1. Run **preview** with the version in [internal/version.go](./internal/version.go), including the `v` prefix, and select the next development bump. The default is `minor`. Review the docs and Go module changes in the run log and the next development version in the summary.
+1. Run **preview** with the version in [internal/version.go](./internal/version.go), including the `v` prefix, and select the next development bump. The default is `minor`. Review the next development version and the docs and Go module changes in the run log.
 2. Run **publish** with the same version and bump. The workflow creates the release commit and tags it locally, then creates the development-version commit as its immediate successor. It pushes `main` and all release tags together. If another PR advances `main` first, the push fails without publishing the commits or tags.
 3. After the push, the workflow publishes the GitHub release using Release Drafter and requests the root and top-level module versions from the Go proxy. The push to `main` also starts the regular CI pipeline.
 

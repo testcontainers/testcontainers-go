@@ -172,6 +172,8 @@ local_release() {
 
 if [[ "$operation" == local ]]; then
   version="$(read_version < internal/version.go)"
+  [[ "${EXPECTED_RELEASE_VERSION:-$version}" == "$version" ]] ||
+    fail "internal/version.go contains $version, expected $EXPECTED_RELEASE_VERSION."
 else
   version="${2:-}"
 fi
@@ -182,11 +184,6 @@ fi
 
 case "$operation" in
   local) local_release ;;
-  preview)
-    development_version="$(next_version "$3")"
-    prepare "$development_version"
-    git diff --cached
-    ;;
   build) build_release "$3" ;;
   push) push_release ;;
   proxy) warm_proxy ;;

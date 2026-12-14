@@ -64,9 +64,15 @@ jobs:
           cache: false
       - name: Preview release changes
         env:
-          VERSION: ${{ inputs.version }}
-          NEXT_BUMP: ${{ inputs.next_bump }}
-        run: ./scripts/release.sh preview "$VERSION" "$NEXT_BUMP"
+          EXPECTED_RELEASE_VERSION: ${{ inputs.version }}
+          BUMP_TYPE: ${{ inputs.next_bump }}
+        run: |
+          DRY_RUN=true ./scripts/release.sh
+          DRY_RUN=false ./scripts/pre-release.sh
+          git add --intent-to-add -- mkdocs.yml docs modules
+          git diff --check
+          git diff --stat >> "$GITHUB_STEP_SUMMARY"
+          git diff
 
   publish:
     needs: authorize
