@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"strings"
 	"time"
 
 	"dario.cat/mergo"
@@ -216,6 +217,7 @@ func (c CustomHubSubstitutor) Substitute(image string) (string, error) {
 	exclusions := []func() bool{
 		func() bool { return c.hub == "" },
 		func() bool { return registry != "" },
+		func() bool { return strings.HasPrefix(strings.ToLower(image), "docker.io/") },
 		func() bool { return cfg.Config.HubImageNamePrefix != "" },
 	}
 
@@ -250,16 +252,16 @@ func (p prependHubRegistry) Description() string {
 //   - if the prefix is empty, the image is returned as is.
 //   - if the image is a non-hub image (e.g. where another registry is set), the image is returned as is.
 //   - if the image is a Docker Hub image where the hub registry is explicitly part of the name
-//     (i.e. anything with a registry.hub.docker.com host part), the image is returned as is.
+//     (i.e. anything with a docker.io or registry.hub.docker.com host part), the image is returned as is.
 func (p prependHubRegistry) Substitute(image string) (string, error) {
 	registry := core.ExtractRegistry(image, "")
 
 	// add the exclusions in the right order
 	exclusions := []func() bool{
-		func() bool { return p.prefix == "" },                        // no prefix set at the configuration level
-		func() bool { return registry != "" },                        // non-hub image
-		func() bool { return registry == "docker.io" },               // explicitly including docker.io
-		func() bool { return registry == "registry.hub.docker.com" }, // explicitly including registry.hub.docker.com
+		func() bool { return p.prefix == "" },                                          // no prefix set at the configuration level
+		func() bool { return registry != "" },                                          // non-hub image
+		func() bool { return strings.HasPrefix(strings.ToLower(image), "docker.io/") }, // explicitly including docker.io
+		func() bool { return registry == "registry.hub.docker.com" },                   // explicitly including registry.hub.docker.com
 	}
 
 	for _, exclusion := range exclusions {
