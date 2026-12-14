@@ -61,11 +61,11 @@ dockermcpgateway.WithTools("brave", []string{"brave_local_search", "brave_web_se
 
 - Since <a href="https://github.com/testcontainers/testcontainers-go/releases/tag/v0.39.0"><span class="tc-version">:material-tag: v0.39.0</span></a>
 
-Use the `WithSecrets` option to set the tools from a server to be available in the MCP Gateway container. Empty keys are not allowed, although empty values are allowed for a key.
+Use the `WithSecrets` option to set the secrets to be available in the MCP Gateway container. Empty keys are not allowed, although empty values are allowed for a key.
 
 ```golang
 dockermcpgateway.WithSecret("github_token", "test_value")
-dockermcpgateway.WithSecrets(map[string]{
+dockermcpgateway.WithSecrets(map[string]string{
     "github_token": "test_value",
     "foo":          "bar",
 })

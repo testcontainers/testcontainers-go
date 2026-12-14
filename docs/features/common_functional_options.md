@@ -168,7 +168,7 @@ ctr, err := mymodule.Run(ctx, "docker.io/myservice:1.2.3",
             ContainerFilePath: "/container/file.txt",
             FileMode:          0o644,
         },
-    }))
+    }...))
 ```
 
 This option allows you to copy files from the host into the container at creation time.
@@ -186,7 +186,7 @@ ctr, err := mymodule.Run(ctx, "docker.io/myservice:1.2.3",
             Source: testcontainers.GenericVolumeMountSource{Name: "appdata"},
             Target: "/app/data",
         },
-    }))
+    }...))
 ```
 
 ##### WithTmpfs
