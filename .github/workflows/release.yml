@@ -66,7 +66,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           NEXT_BUMP: ${{ inputs.next_bump }}
-        run: bash .github/scripts/release.sh preview "$VERSION" "$NEXT_BUMP"
+        run: ./scripts/release.sh preview "$VERSION" "$NEXT_BUMP"
 
   publish:
     needs: authorize
@@ -96,7 +96,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
           NEXT_BUMP: ${{ inputs.next_bump }}
-        run: bash .github/scripts/release.sh build "$VERSION" "$NEXT_BUMP"
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          ./scripts/release.sh build "$VERSION" "$NEXT_BUMP"
       - name: Create release app token
         if: steps.build.outputs.needs_push == 'true'
         id: app
@@ -112,7 +115,7 @@ jobs:
           VERSION: ${{ steps.build.outputs.version }}
         run: |
           gh auth setup-git --hostname github.com
-          bash .github/scripts/release.sh push "$VERSION"
+          ./scripts/release.sh push "$VERSION"
       - name: Publish release notes
         id: notes
         if: steps.build.outputs.published == 'false'
@@ -129,4 +132,4 @@ jobs:
           RELEASE_URL: ${{ steps.notes.outputs.html_url || steps.build.outputs.release_url }}
         run: |
           printf 'GitHub release: %s\n' "$RELEASE_URL" >> "$GITHUB_STEP_SUMMARY"
-          bash .github/scripts/release.sh proxy "$VERSION"
+          ./scripts/release.sh proxy "$VERSION"
