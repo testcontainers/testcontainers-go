@@ -73,7 +73,7 @@ function bumpVersion() {
       fi
     done
 
-    make "tidy-${directory}"
+    make "tidy-${directory}" || return
   done
 
   cd "${ROOT_DIR}/docs"
