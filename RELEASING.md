@@ -12,9 +12,9 @@ The active protections on `main` must allow the app to push the two release comm
 
 1. In the `testcontainers/testcontainers-go` repository, open **Actions → Release Testcontainers for Go → Run workflow** and select the `main` branch.
 2. Set `operation` to `preview`. Enter the version from `internal/version.go` with a `v` prefix, for example `v0.46.0`, and choose `next_bump` (defaults to `minor`). Click **Run workflow** and review the planned changes and next development version in the run log. [Version file](./internal/version.go)
-3. Open **Run workflow** again on `main`, set `operation` to `publish`, and enter the same version and bump. Click **Run workflow**. The workflow pushes the release commit, its tags, and the next development commit together. If another PR advances `main` first, the push fails without publishing the commits or tags.
+3. Open **Run workflow** again on `main`, set `operation` to `publish`, and enter the same version and bump. Click **Run workflow**. Publish checks out the current tip of `main`, which may include changes absent from your preview. Run a fresh preview if `main` has advanced. The workflow pushes the release commit, its tags, and the next development commit together. If `main` advances after the publish checkout, the push fails without publishing the commits or tags.
 4. After the push, the workflow publishes the GitHub release using Release Drafter and requests the root and top-level module versions from the Go proxy. The push to `main` also starts the regular CI pipeline.
 
 If publication fails, run **publish** again with the same version and bump. If the atomic push already succeeded, the workflow checks the existing tags and development commit before resuming publication.
 
-For a read-only local check of the planned version bump and tags, run `./scripts/release.sh` with no arguments.
+For a read-only local check of the planned version bump and tags, run `DRY_RUN=true ./scripts/release.sh`.
