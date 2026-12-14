@@ -1,6 +1,6 @@
 # Releasing Testcontainers for Go
 
-Maintainers with the repository's **Maintain** or **Admin** role can run **Actions → Release Testcontainers for Go → Run workflow** on `main`.
+The **Release Testcontainers for Go** workflow runs releases in GitHub Actions. Maintainers with the repository's **Maintain** or **Admin** role can start it.
 
 ## GitHub App setup
 
@@ -8,12 +8,13 @@ Install the release app on `testcontainers/testcontainers-go` with **Contents: R
 
 The active protections on `main` must allow the app to push the two release commits directly. A push allowlist alone does not bypass required reviews or checks. Configure the exception for the release app while preserving those requirements for ordinary pull requests. The publish operation also needs permission to create the Go module tags.
 
-## Cut a release
+## Run a release in GitHub Actions
 
-1. Run **preview** with the version in [internal/version.go](./internal/version.go), including the `v` prefix, and select the next development bump. The default is `minor`. Review the next development version and the docs and Go module changes in the run log.
-2. Run **publish** with the same version and bump. The workflow creates the release commit and tags it locally, then creates the development-version commit as its immediate successor. It pushes `main` and all release tags together. If another PR advances `main` first, the push fails without publishing the commits or tags.
-3. After the push, the workflow publishes the GitHub release using Release Drafter and requests the root and top-level module versions from the Go proxy. The push to `main` also starts the regular CI pipeline.
+1. In the `testcontainers/testcontainers-go` repository, open **Actions → Release Testcontainers for Go → Run workflow** and select the `main` branch.
+2. Set `operation` to `preview`. Enter the version from `internal/version.go` with a `v` prefix, for example `v0.46.0`, and choose `next_bump` (defaults to `minor`). Click **Run workflow** and review the planned changes and next development version in the run log. [Version file](./internal/version.go)
+3. Open **Run workflow** again on `main`, set `operation` to `publish`, and enter the same version and bump. Click **Run workflow**. The workflow pushes the release commit, its tags, and the next development commit together. If another PR advances `main` first, the push fails without publishing the commits or tags.
+4. After the push, the workflow publishes the GitHub release using Release Drafter and requests the root and top-level module versions from the Go proxy. The push to `main` also starts the regular CI pipeline.
 
 If publication fails, run **publish** again with the same version and bump. If the atomic push already succeeded, the workflow checks the existing tags and development commit before resuming publication.
 
-For a local preview, run [scripts/pre-release.sh](./scripts/pre-release.sh) or [scripts/release.sh](./scripts/release.sh). Both scripts default to dry-run mode.
+For a read-only local check of the planned version bump and tags, run `./scripts/release.sh` with no arguments.
