@@ -181,6 +181,9 @@ type DockerCompose struct {
 	// used to synchronize operations
 	lock sync.RWMutex
 
+	// Active container output streams, guarded by lock.
+	logStreams *composeLogStreams
+
 	// dockerCli is the Docker CLI instance used internally by the compose service.
 	// It is stored here so its HTTP transport connections can be closed after Down().
 	dockerCli *command.DockerCli
@@ -254,6 +257,8 @@ func (d *DockerCompose) Down(ctx context.Context, opts ...StackDownOption) error
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
+	defer d.stopLogStreams()
+
 	options := stackDownOptions{
 		DownOptions: api.DownOptions{
 			Project: d.project,
@@ -272,12 +277,15 @@ func (d *DockerCompose) Down(ctx context.Context, opts ...StackDownOption) error
 	return d.composeService.Down(ctx, d.name, options.DownOptions)
 }
 
-// Close releases the HTTP transport connections held by the internal Docker CLI
+// Close stops service log streaming and releases the HTTP transport connections
+// held by the internal Docker CLI
 // and the testcontainers Docker client, preventing net/http persistConn goroutine
 // leaks. Call Close after Down when the compose stack will no longer be used.
 func (d *DockerCompose) Close() error {
 	d.lock.Lock()
 	defer d.lock.Unlock()
+
+	d.stopLogStreams()
 
 	var errs []error
 
@@ -303,6 +311,8 @@ func (d *DockerCompose) Close() error {
 func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err error) {
 	d.lock.Lock()
 	defer d.lock.Unlock()
+
+	d.stopLogStreams()
 
 	d.project, err = d.compileProject(ctx)
 	if err != nil {
@@ -334,7 +344,7 @@ func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err erro
 		d.project.Services = filteredServices
 	}
 
-	err = d.composeService.Up(ctx, d.project, api.UpOptions{
+	options := api.UpOptions{
 		Create: api.CreateOptions{
 			Build: &api.BuildOptions{
 				Services: upOptions.Services,
@@ -348,7 +358,23 @@ func (d *DockerCompose) Up(ctx context.Context, opts ...StackUpOption) (err erro
 			Project: upOptions.Project,
 			Wait:    upOptions.Wait,
 		},
-	})
+	}
+	if len(upOptions.LogConsumers) == 0 {
+		err = d.composeService.Up(ctx, d.project, options)
+	} else {
+		err = d.composeService.Create(ctx, d.project, options.Create)
+		if err == nil {
+			d.logStreams, err = d.attachLogs(ctx, upOptions.LogConsumers)
+		}
+		if err == nil {
+			err = d.composeService.Start(ctx, d.name, options.Start)
+		}
+	}
+	defer func() {
+		if err != nil {
+			d.stopLogStreams()
+		}
+	}()
 	if err != nil {
 		return fmt.Errorf("compose up: %w", err)
 	}

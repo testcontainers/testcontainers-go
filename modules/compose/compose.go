@@ -43,6 +43,7 @@ type ComposeStackOption interface {
 }
 
 type stackUpOptions struct {
+	LogConsumers []LogConsumer
 	// Services defines the services user interacts with
 	Services []string
 	// Remove legacy containers for services that are not defined in the project
