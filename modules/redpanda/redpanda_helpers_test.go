@@ -47,6 +47,29 @@ func Test_isAtLeastVersion(t *testing.T) {
 				major: "23.3",
 			},
 		},
+		{
+			name: "v23.3.3 pinned by digest",
+			args: args{
+				image: "redpandadata/redpanda:v23.3.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				major: "23.3",
+			},
+			want: true,
+		},
+		{
+			name: "latest pinned by digest",
+			args: args{
+				image: "redpandadata/redpanda:latest@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				major: "23.3",
+			},
+			want: true,
+		},
+		{
+			name: "v21.5.6 pinned by digest",
+			args: args{
+				image: "redpandadata/redpanda:v21.5.6@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+				major: "23.3",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
