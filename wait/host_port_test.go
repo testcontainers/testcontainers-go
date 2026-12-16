@@ -726,3 +726,47 @@ func TestExternalCheckStopsWaitingWhenContextExpiresDuringPollInterval(t *testin
 		t.Fatal("externalCheck kept sleeping after the context expired")
 	}
 }
+
+func TestInternalCheckWaitsPollIntervalBetweenAttempts(t *testing.T) {
+	var attempts int
+	target := newRunningMockTarget()
+	target.ExecImpl = func(_ context.Context, _ []string, _ ...exec.ProcessOption) (int, io.Reader, error) {
+		attempts++
+		return 1, nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	err := internalCheck(ctx, network.MustParsePort("80/tcp"), target, 100*time.Millisecond)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.GreaterOrEqual(t, attempts, 2)
+	require.LessOrEqual(t, attempts, 10)
+}
+
+func TestInternalCheckStopsWaitingWhenContextExpiresDuringPollInterval(t *testing.T) {
+	var attempts int
+	target := newRunningMockTarget()
+	target.ExecImpl = func(_ context.Context, _ []string, _ ...exec.ProcessOption) (int, io.Reader, error) {
+		attempts++
+		return 1, nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		done <- internalCheck(ctx, network.MustParsePort("80/tcp"), target, time.Hour)
+	}()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Less(t, time.Since(start), 5*time.Second)
+		require.Equal(t, 1, attempts)
+	case <-time.After(10 * time.Second):
+		t.Fatal("internalCheck kept sleeping after the context expired")
+	}
+}
