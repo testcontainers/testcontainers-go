@@ -58,9 +58,11 @@ func DefaultGatewayIP() (string, error) {
 }
 
 // dockerHostCheck Use a vanilla Docker client to check if the Docker host is reachable.
-// It will avoid recursive calls to this function.
+// It will avoid recursive calls to this function. It applies the same TLS
+// properties as NewClient, so a host is checked the way it will be used.
 var dockerHostCheck = func(ctx context.Context, host string) error {
-	cli, err := client.New(client.FromEnv, client.WithHost(host))
+	opts := append([]client.Opt{client.FromEnv, client.WithHost(host)}, tlsOptsFromProperties(config.Read())...)
+	cli, err := client.New(opts...)
 	if err != nil {
 		return fmt.Errorf("new client: %w", err)
 	}
