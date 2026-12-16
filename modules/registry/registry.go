@@ -107,10 +107,18 @@ func getEndpointWithAuth(ctx context.Context, imageRef string) (string, string, 
 	}
 
 	imageWithoutRegistry := strings.TrimPrefix(imageRef, registry+"/")
-	image := strings.Split(imageWithoutRegistry, ":")[0]
-	tag := strings.Split(imageWithoutRegistry, ":")[1]
+	name, digest, hasDigest := strings.Cut(imageWithoutRegistry, "@")
+	image, tag, hasTag := strings.Cut(name, ":")
 
-	return fmt.Sprintf("/v2/%s/manifests/%s", image, tag), image, imageAuth, nil
+	ref := tag
+	switch {
+	case hasDigest:
+		ref = digest
+	case !hasTag:
+		ref = "latest"
+	}
+
+	return fmt.Sprintf("/v2/%s/manifests/%s", image, ref), image, imageAuth, nil
 }
 
 // DeleteImage deletes an image reference from the Registry container.
