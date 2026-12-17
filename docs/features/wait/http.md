@@ -49,3 +49,11 @@ Variations on the HTTP wait strategy are supported, including:
 <!--codeinclude-->
 [Waiting for an HTTP endpoint matching an HTTP response header](../../../wait/http_test.go) inside_block:waitForHTTPHeaders
 <!--/codeinclude-->
+
+## Stop on a permanent response error
+
+Use `WithResponseCheck` to inspect the entire HTTP response in one callback. It replaces the status, response body, and response header matchers, including the default status 200 check. Return `nil` when the service is ready, an ordinary error to retry, or `wait.NewPermanentError(err)` to stop polling immediately. The strategy closes the response body after the callback returns.
+
+<!--codeinclude-->
+[Retry a starting service and stop on an invalid health response](../../../wait/http_test.go) inside_block:waitForHTTPResponseCheck
+<!--/codeinclude-->
