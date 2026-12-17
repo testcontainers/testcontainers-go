@@ -4,10 +4,12 @@ import (
 	"context"
 	_ "embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/containerd/errdefs"
@@ -448,6 +450,75 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 				Password: "password",
 			},
 		}, authConfigs)
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/auth-only", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		var helperCalls atomic.Int32
+		old := getRegistryCredentials
+		t.Cleanup(func() {
+			getRegistryCredentials = old
+			creds.reset()
+		})
+		getRegistryCredentials = func(hostname string) (string, string, error) {
+			helperCalls.Add(1)
+			t.Errorf("credential helper should not be called for %s", hostname)
+			return "", "", errors.New("unexpected credential helper call")
+		}
+
+		tests := []struct {
+			name     string
+			auth     string
+			username string
+			password string
+			wantErr  bool
+		}{
+			{
+				name:     "username-password",
+				auth:     base64.StdEncoding.EncodeToString([]byte("gopher:secret")),
+				username: "gopher",
+				password: "secret",
+			},
+			{
+				name:     "password-with-colon",
+				auth:     base64.StdEncoding.EncodeToString([]byte("gopher:sec:ret")),
+				username: "gopher",
+				password: "sec:ret",
+			},
+			{
+				name:    "invalid-base64",
+				auth:    "not-valid-base64!!!",
+				wantErr: true,
+			},
+			{
+				name:    "missing-separator",
+				auth:    base64.StdEncoding.EncodeToString([]byte("nocolon")),
+				wantErr: true,
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				helperCalls.Store(0)
+				creds.reset()
+				t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, exampleRegistry, tc.auth))
+
+				authConfigs, err := getDockerAuthConfigs()
+				require.Zero(t, helperCalls.Load(), "credential helper should not be called")
+				if tc.wantErr {
+					require.Error(t, err)
+					require.Nil(t, authConfigs)
+					return
+				}
+
+				require.NoError(t, err)
+				require.Equal(t, tc.username, authConfigs[exampleRegistry].Username)
+				require.Equal(t, tc.password, authConfigs[exampleRegistry].Password)
+				require.Equal(t, tc.auth, authConfigs[exampleRegistry].Auth)
+			})
+		}
 	})
 
 	t.Run("DOCKER_CONFIG/valid", func(t *testing.T) {

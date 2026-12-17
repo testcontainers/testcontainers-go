@@ -214,6 +214,15 @@ func getDockerAuthConfigs() (map[string]registry.AuthConfig, error) {
 			}
 
 			switch {
+			case ac.Username == "" && ac.Password == "" && ac.Auth != "":
+				// Docker CLI stores credentials only as base64(username:password).
+				username, password, err := dockercfg.DecodeBase64Auth(dockercfg.AuthConfig{Auth: ac.Auth})
+				if err != nil {
+					results <- authConfigResult{err: err}
+					return
+				}
+				ac.Username = username
+				ac.Password = password
 			case ac.Username == "" && ac.Password == "":
 				// Look up credentials from the credential store.
 				if err := creds.AuthConfig(k, key, &ac); err != nil {
