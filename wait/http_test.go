@@ -6,13 +6,17 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	_ "embed"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -733,4 +737,66 @@ func TestHttpStrategyFailsWhileGettingPortDueToExposedPortNoBindings(t *testing.
 	err := wg.WaitUntilReady(context.Background(), target)
 	expected := "no exposed tcp ports or mapped ports - cannot wait for status"
 	require.EqualError(t, err, expected)
+}
+
+func TestHTTPStrategyWithResponseCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		body     string
+		terminal bool
+	}{
+		{name: "retry then ready", body: `{"state":"ready"}`},
+		{name: "invalid response", body: "invalid json", terminal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 && !tc.terminal {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+
+			host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+			require.NoError(t, err)
+			target := &wait.MockStrategyTarget{
+				HostImpl: func(context.Context) (string, error) { return host, nil },
+				MappedPortImpl: func(context.Context, string) (network.Port, error) {
+					return network.ParsePort(port)
+				},
+				StateImpl: func(context.Context) (*container.State, error) {
+					return &container.State{Running: true}, nil
+				},
+			}
+
+			// waitForHTTPResponseCheck {
+			strategy := wait.ForHTTP("/health").WithResponseCheck(func(resp *http.Response) error {
+				if resp.StatusCode == http.StatusServiceUnavailable {
+					return errors.New("service is starting")
+				}
+				var health struct{ State string }
+				if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+					return fmt.Errorf("invalid health response: %w", wait.NewPermanentError(err))
+				}
+				if health.State != "ready" {
+					return errors.New("service is not ready")
+				}
+				return nil
+			})
+			// }
+			err = strategy.WithPort("80/tcp").WithPollInterval(time.Millisecond).
+				WithStartupTimeout(time.Second).WaitUntilReady(t.Context(), target)
+			if tc.terminal {
+				var permanent *wait.PermanentError
+				require.ErrorAs(t, err, &permanent)
+				require.Equal(t, int32(1), calls.Load())
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int32(2), calls.Load())
+		})
+	}
 }

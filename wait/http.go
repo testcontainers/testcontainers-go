@@ -27,6 +27,8 @@ type HTTPStrategy struct {
 	// all Strategies should have a startupTimeout to avoid waiting infinitely
 	timeout *time.Duration
 
+	responseCheck func(*http.Response) error
+
 	// additional properties
 	Port                   network.Port
 	Path                   string
@@ -87,6 +89,14 @@ func (ws *HTTPStrategy) WithPort(port string) *HTTPStrategy {
 
 func (ws *HTTPStrategy) WithStatusCodeMatcher(statusCodeMatcher func(status int) bool) *HTTPStrategy {
 	ws.StatusCodeMatcher = statusCodeMatcher
+	return ws
+}
+
+// WithResponseCheck replaces the status, body and header matchers with a single
+// callback. Return nil when the service is ready, a [PermanentError] to stop
+// immediately, or another error to retry. The strategy closes the response body.
+func (ws *HTTPStrategy) WithResponseCheck(check func(*http.Response) error) *HTTPStrategy {
+	ws.responseCheck = check
 	return ws
 }
 
@@ -335,22 +345,29 @@ func (ws *HTTPStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 			if err != nil {
 				continue
 			}
-			if ws.StatusCodeMatcher != nil && !ws.StatusCodeMatcher(resp.StatusCode) {
-				_ = resp.Body.Close()
-				continue
+			ready, err := ws.checkResponse(resp)
+			closeErr := resp.Body.Close()
+			if err != nil {
+				return err
 			}
-			if ws.ResponseMatcher != nil && !ws.ResponseMatcher(resp.Body) {
-				_ = resp.Body.Close()
-				continue
+			if ready && closeErr == nil {
+				return nil
 			}
-			if ws.ResponseHeadersMatcher != nil && !ws.ResponseHeadersMatcher(resp.Header) {
-				_ = resp.Body.Close()
-				continue
-			}
-			if err := resp.Body.Close(); err != nil {
-				continue
-			}
-			return nil
 		}
 	}
+}
+
+func (ws *HTTPStrategy) checkResponse(resp *http.Response) (bool, error) {
+	if ws.responseCheck != nil {
+		err := ws.responseCheck(resp)
+		var permanent *PermanentError
+		if errors.As(err, &permanent) {
+			return false, err
+		}
+		return err == nil, nil
+	}
+
+	return (ws.StatusCodeMatcher == nil || ws.StatusCodeMatcher(resp.StatusCode)) &&
+		(ws.ResponseMatcher == nil || ws.ResponseMatcher(resp.Body)) &&
+		(ws.ResponseHeadersMatcher == nil || ws.ResponseHeadersMatcher(resp.Header)), nil
 }
