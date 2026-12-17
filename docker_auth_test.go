@@ -437,6 +437,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 
 		authConfigs, err := getDockerAuthConfigs()
 		require.NoError(t, err)
+		resolvedAuth := base64.StdEncoding.EncodeToString([]byte("username:password"))
 		require.Equal(t, map[string]registry.AuthConfig{
 			core.IndexDockerIO: {
 				IdentityToken: "identity-token",
@@ -444,10 +445,12 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			privateRegistry: {
 				Username: "username",
 				Password: "password",
+				Auth:     resolvedAuth,
 			},
 			exampleRegistry: {
 				Username: "username",
 				Password: "password",
+				Auth:     resolvedAuth,
 			},
 		}, authConfigs)
 	})
@@ -519,6 +522,88 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 				require.Equal(t, tc.auth, authConfigs[exampleRegistry].Auth)
 			})
 		}
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/credsStore-precedes-inline-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		var helperCalls atomic.Int32
+		old := getRegistryCredentials
+		t.Cleanup(func() {
+			getRegistryCredentials = old
+			creds.reset()
+		})
+		getRegistryCredentials = func(string) (string, string, error) {
+			helperCalls.Add(1)
+			return "store-user", "store-pass", nil
+		}
+
+		staleAuth := base64.StdEncoding.EncodeToString([]byte("stale:old"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(`{"auths":{%q:{"auth":%q}},"credsStore":"desktop"}`, exampleRegistry, staleAuth))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.NotZero(t, helperCalls.Load(), "credential store should be consulted")
+		require.Equal(t, "store-user", authConfigs[exampleRegistry].Username)
+		require.Equal(t, "store-pass", authConfigs[exampleRegistry].Password)
+		rewrittenAuth := base64.StdEncoding.EncodeToString([]byte("store-user:store-pass"))
+		require.Equal(t, rewrittenAuth, authConfigs[exampleRegistry].Auth)
+		require.NotEqual(t, staleAuth, authConfigs[exampleRegistry].Auth)
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/credHelper-precedes-inline-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		old := getRegistryCredentials
+		t.Cleanup(func() {
+			getRegistryCredentials = old
+			creds.reset()
+		})
+		getRegistryCredentials = func(string) (string, string, error) {
+			return "helper-user", "helper-pass", nil
+		}
+
+		staleAuth := base64.StdEncoding.EncodeToString([]byte("stale:old"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(`{"auths":{%q:{"auth":%q}},"credHelpers":{%q:"desktop"}}`, exampleRegistry, staleAuth, exampleRegistry))
+
+		for i := 0; i < 50; i++ {
+			creds.reset()
+			authConfigs, err := getDockerAuthConfigs()
+			require.NoError(t, err)
+			require.Equal(t, "helper-user", authConfigs[exampleRegistry].Username)
+			require.Equal(t, "helper-pass", authConfigs[exampleRegistry].Password)
+			rewrittenAuth := base64.StdEncoding.EncodeToString([]byte("helper-user:helper-pass"))
+			require.Equal(t, rewrittenAuth, authConfigs[exampleRegistry].Auth)
+			require.NotEqual(t, staleAuth, authConfigs[exampleRegistry].Auth)
+		}
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/credsStore-replaces-stale-identity-token", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		old := getRegistryCredentials
+		t.Cleanup(func() {
+			getRegistryCredentials = old
+			creds.reset()
+		})
+		getRegistryCredentials = func(string) (string, string, error) {
+			return "store-user", "store-pass", nil
+		}
+
+		staleAuth := base64.StdEncoding.EncodeToString([]byte("stale:old"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(`{"auths":{%q:{"auth":%q,"identitytoken":"stale-token"}},"credsStore":"desktop"}`, exampleRegistry, staleAuth))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "store-user", authConfigs[exampleRegistry].Username)
+		require.Equal(t, "store-pass", authConfigs[exampleRegistry].Password)
+		require.Empty(t, authConfigs[exampleRegistry].IdentityToken)
+		rewrittenAuth := base64.StdEncoding.EncodeToString([]byte("store-user:store-pass"))
+		require.Equal(t, rewrittenAuth, authConfigs[exampleRegistry].Auth)
+		require.NotEqual(t, staleAuth, authConfigs[exampleRegistry].Auth)
 	})
 
 	t.Run("DOCKER_CONFIG/valid", func(t *testing.T) {
