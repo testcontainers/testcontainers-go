@@ -717,6 +717,62 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 		require.Empty(t, authConfigs[exampleRegistry].Auth)
 	})
 
+	t.Run("DOCKER_AUTH_CONFIG/identity-token-precedes-inline-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		auth := base64.StdEncoding.EncodeToString([]byte("gopher:secret"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(
+			`{"auths":{%q:{"auth":%q,"identitytoken":"env-token"}}}`,
+			exampleRegistry, auth,
+		))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "env-token", authConfigs[exampleRegistry].IdentityToken)
+		require.Empty(t, authConfigs[exampleRegistry].Username)
+		require.Empty(t, authConfigs[exampleRegistry].Password)
+		require.Empty(t, authConfigs[exampleRegistry].Auth)
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/identity-token-precedes-invalid-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(
+			`{"auths":{%q:{"auth":%q,"identitytoken":"env-token"}}}`,
+			exampleRegistry, "!!!",
+		))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "env-token", authConfigs[exampleRegistry].IdentityToken)
+		require.Empty(t, authConfigs[exampleRegistry].Username)
+		require.Empty(t, authConfigs[exampleRegistry].Password)
+		require.Empty(t, authConfigs[exampleRegistry].Auth)
+	})
+
+	t.Run("DOCKER_CONFIG/identity-token-precedes-inline-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		auth := base64.StdEncoding.EncodeToString([]byte("gopher:secret"))
+		configDir := t.TempDir()
+		configJSON := fmt.Sprintf(
+			`{"auths":{%q:{"auth":%q,"identitytoken":"disk-token"}}}`,
+			exampleRegistry, auth,
+		)
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, "config.json"), []byte(configJSON), 0o600))
+		t.Setenv("DOCKER_CONFIG", configDir)
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "disk-token", authConfigs[exampleRegistry].IdentityToken)
+		require.Empty(t, authConfigs[exampleRegistry].Username)
+		require.Empty(t, authConfigs[exampleRegistry].Password)
+		require.Empty(t, authConfigs[exampleRegistry].Auth)
+	})
+
 	t.Run("DOCKER_CONFIG/valid", func(t *testing.T) {
 		testDockerConfigHome(t, "testdata", "not-found")
 		t.Setenv("DOCKER_CONFIG", filepath.Join("testdata", ".docker"))
