@@ -425,7 +425,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			getRegistryCredentials = old
 			creds.reset() // Ensure our mocked results aren't cached.
 		})
-		getRegistryCredentials = func(hostname string) (string, string, error) {
+		getRegistryCredentials = func(_ *dockercfg.Config, hostname string) (string, string, error) {
 			switch hostname {
 			case core.IndexDockerIO:
 				return "", "identity-token", nil
@@ -465,7 +465,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			getRegistryCredentials = old
 			creds.reset()
 		})
-		getRegistryCredentials = func(hostname string) (string, string, error) {
+		getRegistryCredentials = func(_ *dockercfg.Config, hostname string) (string, string, error) {
 			helperCalls.Add(1)
 			t.Errorf("credential helper should not be called for %s", hostname)
 			return "", "", errors.New("unexpected credential helper call")
@@ -534,7 +534,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			getRegistryCredentials = old
 			creds.reset()
 		})
-		getRegistryCredentials = func(string) (string, string, error) {
+		getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 			helperCalls.Add(1)
 			return "store-user", "store-pass", nil
 		}
@@ -561,7 +561,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			getRegistryCredentials = old
 			creds.reset()
 		})
-		getRegistryCredentials = func(string) (string, string, error) {
+		getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 			return "helper-user", "helper-pass", nil
 		}
 
@@ -596,7 +596,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 		))
 
 		t.Run("success", func(t *testing.T) {
-			getRegistryCredentials = func(string) (string, string, error) {
+			getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 				return "helper-user", "helper-pass", nil
 			}
 
@@ -612,7 +612,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 		})
 
 		t.Run("helper-error", func(t *testing.T) {
-			getRegistryCredentials = func(string) (string, string, error) {
+			getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 				return "", "", errors.New("helper unavailable")
 			}
 
@@ -623,7 +623,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 		})
 
 		t.Run("identity-token", func(t *testing.T) {
-			getRegistryCredentials = func(string) (string, string, error) {
+			getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 				return "", "helper-token", nil
 			}
 
@@ -636,7 +636,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			require.Empty(t, authConfigs[exampleRegistry].Auth)
 		})
 		t.Run("empty-helper", func(t *testing.T) {
-			getRegistryCredentials = func(string) (string, string, error) {
+			getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 				return "", "", nil
 			}
 
@@ -665,7 +665,7 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 			getRegistryCredentials = old
 			creds.reset()
 		})
-		getRegistryCredentials = func(string) (string, string, error) {
+		getRegistryCredentials = func(*dockercfg.Config, string) (string, string, error) {
 			return "store-user", "store-pass", nil
 		}
 
@@ -680,6 +680,41 @@ func Test_getDockerAuthConfigs(t *testing.T) {
 		rewrittenAuth := base64.StdEncoding.EncodeToString([]byte("store-user:store-pass"))
 		require.Equal(t, rewrittenAuth, authConfigs[exampleRegistry].Auth)
 		require.NotEqual(t, staleAuth, authConfigs[exampleRegistry].Auth)
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/credsStore-falls-back-to-inline-auth", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		auth := base64.StdEncoding.EncodeToString([]byte("gopher:secret"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(
+			`{"auths":{%q:{"auth":%q}},"credsStore":"tcgmissingstore"}`,
+			exampleRegistry, auth,
+		))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "gopher", authConfigs[exampleRegistry].Username)
+		require.Equal(t, "secret", authConfigs[exampleRegistry].Password)
+		require.Equal(t, auth, authConfigs[exampleRegistry].Auth)
+	})
+
+	t.Run("DOCKER_AUTH_CONFIG/credsStore-falls-back-to-identity-token", func(t *testing.T) {
+		testDockerConfigHome(t, "testdata", "not-exist")
+		creds.reset()
+
+		staleAuth := base64.StdEncoding.EncodeToString([]byte("stale:old"))
+		t.Setenv("DOCKER_AUTH_CONFIG", fmt.Sprintf(
+			`{"auths":{%q:{"auth":%q,"identitytoken":"env-token"}},"credsStore":"tcgmissingstore"}`,
+			exampleRegistry, staleAuth,
+		))
+
+		authConfigs, err := getDockerAuthConfigs()
+		require.NoError(t, err)
+		require.Equal(t, "env-token", authConfigs[exampleRegistry].IdentityToken)
+		require.Empty(t, authConfigs[exampleRegistry].Username)
+		require.Empty(t, authConfigs[exampleRegistry].Password)
+		require.Empty(t, authConfigs[exampleRegistry].Auth)
 	})
 
 	t.Run("DOCKER_CONFIG/valid", func(t *testing.T) {
