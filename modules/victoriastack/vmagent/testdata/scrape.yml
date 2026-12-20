@@ -1,0 +1,5 @@
+scrape_configs:
+  - job_name: self
+    scrape_interval: 1s
+    static_configs:
+      - targets: ["localhost:8429"]

@@ -80,6 +80,11 @@ func TestValidateKRaftVersion(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name:    "Official: valid, latest version",
+			image:   "confluentinc/confluent-local:latest",
+			wantErr: false,
+		},
+		{
 			name:    "Official: invalid, low version",
 			image:   "confluentinc/confluent-local:7.3.99",
 			wantErr: true,

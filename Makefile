@@ -4,21 +4,14 @@ include ./commons-test.mk
 lint-all:
 	$(MAKE) lint
 	$(MAKE) -C modulegen lint
-	$(MAKE) -C examples lint-examples
 	$(MAKE) -C modules lint-modules
 
 .PHONY: test-all
 test-all: tools test-tools test-unit
 
-.PHONY: test-examples
-test-examples:
-	@echo "Running example tests..."
-	$(MAKE) -C examples test
-
 .PHONY: tidy-all
 tidy-all:
 	$(MAKE) tidy
-	$(MAKE) -C examples tidy-examples
 	$(MAKE) -C modules tidy-modules
 
 ## --------------------------------------
@@ -36,7 +29,7 @@ serve-docs:
 	docker run --rm --name $(DOCS_CONTAINER) -it -p 8000:8000 \
 		-v $(PWD):/testcontainers-go \
 		-w /testcontainers-go \
-		$(DOCS_IMAGE) bash -c "pip install -Ur requirements.txt && mkdocs serve -f mkdocs.yml -a 0.0.0.0:8000"
+		$(DOCS_IMAGE) bash -c "pip install -Ur docs-site/requirements.txt && mkdocs serve -f mkdocs.yml -a 0.0.0.0:8000"
 
 ## --------------------------------------
 

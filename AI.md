@@ -7,22 +7,21 @@ This document provides guidelines for AI coding agents working on the Testcontai
 This is a **Go monorepo** containing:
 - **Core library**: Root directory contains the main testcontainers-go library
 - **Modules**: `./modules/` directory with 50+ technology-specific modules (postgres, redis, kafka, etc.)
-- **Examples**: `./examples/` directory with example implementations
 - **Module generator**: `./modulegen/` directory with tools to generate new modules
 - **Documentation**: `./docs/` directory with MkDocs-based documentation
 
 ## Environment Setup
 
 ### Go Version
-- **Required**: Go 1.25.9
+- **Required**: Go 1.26.10
 - **Tool**: Use [gvm](https://github.com/andrewkroh/gvm) for version management
 - **CRITICAL**: Always run this before ANY Go command:
   ```bash
   # For Apple Silicon (M1/M2/M3)
-  eval "$(gvm 1.25.9 --arch=arm64)"
+  eval "$(gvm 1.26.10 --arch=arm64)"
 
   # For Intel/AMD (x86_64)
-  eval "$(gvm 1.25.9 --arch=amd64)"
+  eval "$(gvm 1.26.10 --arch=amd64)"
   ```
 
 ### Project Structure
@@ -171,14 +170,14 @@ func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustom
 ### When Tests Fail
 1. **Read the error message carefully** - it usually tells you exactly what's wrong
 2. **Check if it's a lint issue** - run `make pre-commit` first
-3. **Verify Go version** - ensure using Go 1.25.9
+3. **Verify Go version** - ensure using Go 1.26.10
 4. **Check Docker** - some tests require Docker daemon running
 
 ## Common Pitfalls to Avoid
 
 ### Code Issues
 - ❌ Using interface types as return values
-- ❌ Forgetting to run `eval "$(gvm 1.25.9 --arch=arm64)"`
+- ❌ Forgetting to run `eval "$(gvm 1.26.10 --arch=arm64)"`
 - ❌ Not handling errors from built-in options
 - ❌ Using module-specific container names (`PostgresContainer`)
 - ❌ Calling `.Customize()` method instead of direct function call

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/testcontainers/testcontainers-go/log"
 )
@@ -113,16 +115,31 @@ func tarDir(src string, fileMode int64) (*bytes.Buffer, error) {
 }
 
 // tarFile compress a single file using tar + gzip algorithms
-func tarFile(basePath string, fileContent func(tw io.Writer) error, fileContentSize int64, fileMode int64) (*bytes.Buffer, error) {
+func tarFile(basePath string, fileContent func(tw io.Writer) error, fileContentSize int64, fileMode int64, modTime time.Time) (*bytes.Buffer, error) {
 	buffer := &bytes.Buffer{}
+
+	archivePath := path.Clean(basePath)
+	if archivePath == "." || archivePath == "/" {
+		return buffer, fmt.Errorf("invalid container file path %q", basePath)
+	}
+	if path.IsAbs(archivePath) {
+		archivePath = strings.TrimPrefix(archivePath, "/")
+	} else if archivePath == ".." || strings.HasPrefix(archivePath, "../") {
+		return buffer, fmt.Errorf("container file path %q escapes the archive root", basePath)
+	}
 
 	zr := gzip.NewWriter(buffer)
 	tw := tar.NewWriter(zr)
 
 	hdr := &tar.Header{
-		Name: basePath,
-		Mode: fileMode,
-		Size: fileContentSize,
+		Name:    archivePath,
+		Mode:    fileMode,
+		Size:    fileContentSize,
+		ModTime: modTime,
+	}
+	if !modTime.IsZero() {
+		// The default format rounds the modification time to the nearest second.
+		hdr.Format = tar.FormatPAX
 	}
 	if err := tw.WriteHeader(hdr); err != nil {
 		return buffer, err

@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/tidwall/gjson"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -464,19 +464,19 @@ func (c *CouchbaseContainer) isPrimaryIndexOnline(ctx context.Context, bucket bu
 			"\" and is_primary = true and state = \"online\"",
 	}
 
-	err := backoff.Retry(func() error {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		response, err := c.doHTTPRequest(ctx, QUERY_PORT, "/query/service", http.MethodPost, body)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 
 		online := gjson.Get(string(response), "results.0.online").Bool()
 		if !online {
-			return errors.New("primary index state is not online")
+			return struct{}{}, errors.New("primary index state is not online")
 		}
 
-		return nil
-	}, backoff.WithContext(backoff.NewExponentialBackOff(), ctx))
+		return struct{}{}, nil
+	})
 
 	return err
 }
@@ -485,14 +485,14 @@ func (c *CouchbaseContainer) createPrimaryIndex(ctx context.Context, bucket buck
 	body := map[string]string{
 		"statement": "CREATE PRIMARY INDEX on `" + bucket.name + "`",
 	}
-	err := backoff.Retry(func() error {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		response, err := c.doHTTPRequest(ctx, QUERY_PORT, "/query/service", http.MethodPost, body)
 		firstError := gjson.Get(string(response), "errors.0.code").Int()
 		if firstError != 0 {
-			return errors.New("index creation failed")
+			return struct{}{}, errors.New("index creation failed")
 		}
-		return err
-	}, backoff.WithContext(backoff.NewExponentialBackOff(), ctx))
+		return struct{}{}, err
+	})
 	return err
 }
 
@@ -501,18 +501,18 @@ func (c *CouchbaseContainer) isQueryKeyspacePresent(ctx context.Context, bucket 
 		"statement": "SELECT COUNT(*) > 0 as present FROM system:keyspaces WHERE name = \"" + bucket.name + "\"",
 	}
 
-	err := backoff.Retry(func() error {
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
 		response, err := c.doHTTPRequest(ctx, QUERY_PORT, "/query/service", http.MethodPost, body)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 		present := gjson.Get(string(response), "results.0.present").Bool()
 		if !present {
-			return errors.New("query namespace is not present")
+			return struct{}{}, errors.New("query namespace is not present")
 		}
 
-		return nil
-	}, backoff.WithContext(backoff.NewExponentialBackOff(), ctx))
+		return struct{}{}, nil
+	})
 
 	return err
 }
@@ -564,12 +564,11 @@ func (c *CouchbaseContainer) doHTTPRequest(ctx context.Context, port, path, meth
 		return nil, err
 	}
 
-	var bytes []byte
 	// retry with backoff
-	backoffErr := backoff.Retry(func() error {
+	bytes, err := backoff.Retry(ctx, func() ([]byte, error) {
 		request, err := http.NewRequestWithContext(ctx, method, url, strings.NewReader(form.Encode()))
 		if err != nil {
-			return err
+			return nil, err
 		}
 
 		request.Header.Add("Content-Type", "application/x-www-form-urlencoded")
@@ -577,20 +576,14 @@ func (c *CouchbaseContainer) doHTTPRequest(ctx context.Context, port, path, meth
 
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer response.Body.Close()
 
-		bytes, err = io.ReadAll(response.Body)
-		if err != nil {
-			return err
-		}
-
-		return nil
-	}, backoff.WithContext(backoff.NewExponentialBackOff(), ctx))
-
-	if backoffErr != nil {
-		return nil, backoffErr
+		return io.ReadAll(response.Body)
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return bytes, nil

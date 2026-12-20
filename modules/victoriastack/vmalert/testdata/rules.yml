@@ -1,0 +1,8 @@
+groups:
+  - name: recording
+    interval: 1s
+    rules:
+      - record: tc:const
+        expr: vector(42)
+        labels:
+          src: vmalert

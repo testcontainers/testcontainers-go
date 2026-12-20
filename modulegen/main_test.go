@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +12,6 @@ import (
 
 	"github.com/testcontainers/testcontainers-go/modulegen/internal"
 	"github.com/testcontainers/testcontainers-go/modulegen/internal/context"
-	"github.com/testcontainers/testcontainers-go/modulegen/internal/dependabot"
 	"github.com/testcontainers/testcontainers-go/modulegen/internal/mkdocs"
 )
 
@@ -28,7 +26,6 @@ func TestModule(t *testing.T) {
 			name: "Module with title",
 			module: context.TestcontainersModule{
 				Name:      "mongoDB",
-				IsModule:  true,
 				Image:     "mongodb:latest",
 				TitleName: "MongoDB",
 			},
@@ -38,33 +35,10 @@ func TestModule(t *testing.T) {
 		{
 			name: "Module without title",
 			module: context.TestcontainersModule{
-				Name:     "mongoDB",
-				IsModule: true,
-				Image:    "mongodb:latest",
+				Name:  "mongoDB",
+				Image: "mongodb:latest",
 			},
 			expectedEntrypoint: "Run",
-			expectedTitle:      "Mongodb",
-		},
-		{
-			name: "Example with title",
-			module: context.TestcontainersModule{
-				Name:      "mongoDB",
-				IsModule:  false,
-				Image:     "mongodb:latest",
-				TitleName: "MongoDB",
-			},
-			expectedEntrypoint: "run",
-			expectedTitle:      "MongoDB",
-		},
-		{
-			name: "Example without title",
-			module: context.TestcontainersModule{
-				Name:     "mongoDB",
-				IsModule: false,
-				Image:    "mongodb:latest",
-			},
-
-			expectedEntrypoint: "run",
 			expectedTitle:      "Mongodb",
 		},
 	}
@@ -219,49 +193,12 @@ func TestGenerateWrongModuleTitle(t *testing.T) {
 	}
 }
 
-func TestGenerate(t *testing.T) {
+func TestGenerateModule(t *testing.T) {
 	testProject := copyInitialProject(t)
 
 	module := context.TestcontainersModule{
 		Name:      "foodb4tw",
 		TitleName: "FooDB4TheWin",
-		IsModule:  false,
-		Image:     "example/foodb:latest",
-	}
-	moduleNameLower := module.Lower()
-
-	err := internal.GenerateFiles(testProject.ctx, module)
-	require.NoError(t, err)
-
-	moduleDirPath := filepath.Join(testProject.ctx.ExamplesDir(), moduleNameLower)
-
-	moduleDirFileInfo, err := os.Stat(moduleDirPath)
-	require.NoError(t, err) // error nil implies the file exist
-	require.True(t, moduleDirFileInfo.IsDir())
-
-	moduleDocFile := filepath.Join(testProject.ctx.ExamplesDocsDir(), moduleNameLower+".md")
-	_, err = os.Stat(moduleDocFile)
-	require.NoError(t, err) // error nil implies the file exist
-
-	assertModuleDocContent(t, module, moduleDocFile)
-
-	generatedTemplatesDir := filepath.Join(testProject.ctx.ExamplesDir(), moduleNameLower)
-	// do not generate examples_test.go for examples
-	assertModuleTestContent(t, module, filepath.Join(generatedTemplatesDir, moduleNameLower+"_test.go"))
-	assertModuleContent(t, module, filepath.Join(generatedTemplatesDir, moduleNameLower+".go"))
-	assertGoModContent(t, module, testProject.originalConfig.Extra.LatestVersion, filepath.Join(generatedTemplatesDir, "go.mod"))
-	assertMakefileContent(t, module, filepath.Join(generatedTemplatesDir, "Makefile"))
-	assertMkdocsNavItems(t, testProject.ctx, module)
-	assertDependabotUpdates(t, testProject.ctx, module)
-}
-
-func TestGenerateModule(t *testing.T) {
-	testProject := copyInitialProject(t)
-
-	module := context.TestcontainersModule{
-		Name:      "foodb",
-		TitleName: "FooDB",
-		IsModule:  true,
 		Image:     "example/foodb:latest",
 	}
 	moduleNameLower := module.Lower()
@@ -288,7 +225,8 @@ func TestGenerateModule(t *testing.T) {
 	assertGoModContent(t, module, testProject.originalConfig.Extra.LatestVersion, filepath.Join(generatedTemplatesDir, "go.mod"))
 	assertMakefileContent(t, module, filepath.Join(generatedTemplatesDir, "Makefile"))
 	assertMkdocsNavItems(t, testProject.ctx, module)
-	assertDependabotUpdates(t, testProject.ctx, module)
+	require.NoDirExists(t, filepath.Join(testProject.ctx.RootDir, "examples"))
+	require.NoDirExists(t, filepath.Join(testProject.ctx.DocsDir(), "examples"))
 }
 
 func TestRefresh(t *testing.T) {
@@ -297,56 +235,29 @@ func TestRefresh(t *testing.T) {
 	err := internal.Refresh(testProject.ctx)
 	require.NoError(t, err)
 
-	examples, err := testProject.ctx.GetExamples()
-	require.NoError(t, err)
 	modules, err := testProject.ctx.GetModules()
 	require.NoError(t, err)
-
-	modulesAndExamples := make([]context.TestcontainersModule, 0, len(examples)+len(modules))
-
-	for _, example := range examples {
-		modulesAndExamples = append(modulesAndExamples, context.TestcontainersModule{
-			Name:     example,
-			IsModule: false,
-		})
-	}
-
-	for _, module := range modules {
-		modulesAndExamples = append(modulesAndExamples, context.TestcontainersModule{
-			Name:     module,
-			IsModule: true,
-		})
-	}
-
-	for _, module := range modulesAndExamples {
+	for _, name := range modules {
+		module := context.TestcontainersModule{Name: name}
 		assertMkdocsNavItems(t, testProject.ctx, module)
-		assertDependabotUpdates(t, testProject.ctx, module)
 	}
-}
-
-// assert content in the Dependabot descriptor file
-func assertDependabotUpdates(t *testing.T, tmpCtx context.Context, module context.TestcontainersModule) {
-	t.Helper()
-	updates, err := dependabot.GetUpdates(tmpCtx.DependabotConfigFile())
+	require.NoDirExists(t, filepath.Join(testProject.ctx.RootDir, "examples"))
+	require.NoDirExists(t, filepath.Join(testProject.ctx.DocsDir(), "examples"))
+	config, err := os.ReadFile(testProject.ctx.MkdocsConfigFile())
 	require.NoError(t, err)
+	require.NotContains(t, string(config), "Examples:")
+	workspace, err := os.ReadFile(testProject.ctx.VSCodeWorkspaceFile())
+	require.NoError(t, err)
+	require.NotContains(t, string(workspace), "../examples/")
 
-	// first item is the github-actions module, which uses an array of directories
-	require.Len(t, updates[0].Directories, 1)
-	require.Equal(t, "/", updates[0].Directories[0], updates)
-	require.Equal(t, "github-actions", updates[0].PackageEcosystem, "PackageEcosystem should be github-actions")
-
-	// second item is the Go modules
-	require.Equal(t, "gomod", updates[1].PackageEcosystem, "PackageEcosystem should be gomod")
-
-	// modulegen exists as a gomod module
-	require.True(t, slices.Contains(updates[1].Directories, "/modulegen"), "modulegen should exist")
-
-	// the module should be in the dependabot updates in the gomod section
-	directory := "/" + module.ParentDir() + "/" + module.Lower()
-	require.True(t, slices.Contains(updates[1].Directories, directory), "module should exist")
-
-	// third item is the pip module
-	require.Equal(t, "pip", updates[2].PackageEcosystem, "PackageEcosystem should be pip")
+	// Refreshing the resulting project again must leave its configuration unchanged.
+	require.NoError(t, internal.Refresh(testProject.ctx))
+	refreshedConfig, err := os.ReadFile(testProject.ctx.MkdocsConfigFile())
+	require.NoError(t, err)
+	require.Equal(t, config, refreshedConfig)
+	refreshedWorkspace, err := os.ReadFile(testProject.ctx.VSCodeWorkspaceFile())
+	require.NoError(t, err)
+	require.Equal(t, workspace, refreshedWorkspace)
 }
 
 // assert content module file in the docs
@@ -467,10 +378,7 @@ func assertMkdocsNavItems(t *testing.T, ctx context.Context, module context.Test
 
 	parentDir := module.ParentDir()
 
-	navItems := config.Nav[4].Examples
-	if module.IsModule {
-		navItems = config.Nav[3].Modules
-	}
+	navItems := config.Nav[3].Modules
 
 	// the module should be in the nav
 	found := false
@@ -519,8 +427,8 @@ func copyInitialProject(t *testing.T) testProject {
 	// as the modulegen tool lives in the root of the project.
 	ctx := context.New(filepath.Dir(current))
 
-	// examples and modules
-	moduleTypes := []string{"examples", "modules"}
+	// Technology modules
+	moduleTypes := []string{"modules"}
 	for _, moduleType := range moduleTypes {
 		moduleTypeDir := filepath.Join(tmpCtx.RootDir, moduleType)
 		err := os.MkdirAll(moduleTypeDir, 0o777)
@@ -571,9 +479,17 @@ func copyInitialProject(t *testing.T) testProject {
 	originalConfig, err := mkdocs.ReadConfig(tmpCtx.MkdocsConfigFile())
 	require.NoError(t, err)
 
-	// .github/dependabot.yml
-	err = dependabot.CopyConfig(ctx.DependabotConfigFile(), tmpCtx.DependabotConfigFile())
+	// Dependabot is maintained manually and must survive generation and refresh unchanged.
+	dependabotConfig, err := os.ReadFile(filepath.Join(ctx.GithubDir(), "dependabot.yml"))
 	require.NoError(t, err)
+	dependabotConfigPath := filepath.Join(tmpCtx.GithubDir(), "dependabot.yml")
+	err = os.WriteFile(dependabotConfigPath, dependabotConfig, 0o644)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		content, err := os.ReadFile(dependabotConfigPath)
+		require.NoError(t, err)
+		require.Equal(t, string(dependabotConfig), string(content), "modulegen must not rewrite the Dependabot config")
+	})
 
 	// go.mod
 	goModFile, err := os.ReadFile(ctx.GoModFile())

@@ -52,6 +52,7 @@ but does not allow starting privileged containers, you can turn off the Ryuk con
 `TESTCONTAINERS_RYUK_DISABLED` **environment variable** , or the  `ryuk.disabled` **property** to `true`.
 1. You can specify the connection timeout for Ryuk by setting the `RYUK_CONNECTION_TIMEOUT` **environment variable**, or the `ryuk.connection.timeout` **property**. The default value is 1 minute.
 1. You can specify the reconnection timeout for Ryuk by setting the `RYUK_RECONNECTION_TIMEOUT` **environment variable**, or the `ryuk.reconnection.timeout` **property**. The default value is 10 seconds.
+1. You can specify the timeout for each Docker request Ryuk makes by setting the `RYUK_REQUEST_TIMEOUT` **environment variable**, or the `ryuk.request.timeout` **property**. When unset, Ryuk uses its own default of 10 seconds. Increase it when the Docker daemon is slow to answer, for example with a large image store: a listing that times out leaves the session's resources behind.
 1. You can configure Ryuk to run in verbose mode by setting any of the `ryuk.verbose` **property** or the `RYUK_VERBOSE` **environment variable**. The default value is `false`.
 
 !!!info
@@ -100,7 +101,7 @@ _Testcontainers for Go_ will attempt to detect the Docker socket path and config
 However, sometimes customization is required. _Testcontainers for Go_ will respect the following order:
 
 1. Read the **tc.host** property in the `~/.testcontainers.properties` file. E.g. `tc.host=tcp://my.docker.host:1234`. If this property is set, the returned Docker socket path
-will be the default Docker socket path: `/var/run/docker.sock`.
+will be the default Docker socket path: `/var/run/docker.sock`, or the `//var/run/docker.sock` UNC Path on Windows.
 
 2. Read the **TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE** environment variable.
 Path to Docker's socket. Used by Ryuk, Docker Compose, and a few other containers that need to perform Docker actions.  
@@ -113,6 +114,6 @@ Path to Docker's socket. Used by Ryuk, Docker Compose, and a few other container
 
 5. If the socket contains the unix schema, the schema is removed (e.g. `unix:///var/run/docker.sock` -> `/var/run/docker.sock`)
 
-6. Else, the default location of the docker socket is used: `/var/run/docker.sock`
+6. Else, the default location of the docker socket is used: `/var/run/docker.sock`, or the `//var/run/docker.sock` UNC Path on Windows
 
 The library panics if the Docker host cannot be discovered.

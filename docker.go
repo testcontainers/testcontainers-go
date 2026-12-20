@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cenkalti/backoff/v4"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	"github.com/moby/moby/api/pkg/authconfig"
@@ -772,7 +772,7 @@ func (c *DockerContainer) CopyFileToContainer(ctx context.Context, hostFilePath 
 		}
 		_, err := io.Copy(tw, f)
 		return err
-	}, info.Size(), containerFilePath, fileMode)
+	}, info.Size(), containerFilePath, fileMode, info.ModTime())
 }
 
 // CopyToContainer copies fileContent data to a file in container
@@ -780,11 +780,11 @@ func (c *DockerContainer) CopyToContainer(ctx context.Context, fileContent []byt
 	return c.copyToContainer(ctx, func(tw io.Writer) error {
 		_, err := tw.Write(fileContent)
 		return err
-	}, int64(len(fileContent)), containerFilePath, fileMode)
+	}, int64(len(fileContent)), containerFilePath, fileMode, time.Time{})
 }
 
-func (c *DockerContainer) copyToContainer(ctx context.Context, fileContent func(tw io.Writer) error, fileContentSize int64, containerFilePath string, fileMode int64) error {
-	buffer, err := tarFile(containerFilePath, fileContent, fileContentSize, fileMode)
+func (c *DockerContainer) copyToContainer(ctx context.Context, fileContent func(tw io.Writer) error, fileContentSize int64, containerFilePath string, fileMode int64, modTime time.Time) error {
+	buffer, err := tarFile(containerFilePath, fileContent, fileContentSize, fileMode, modTime)
 	if err != nil {
 		return err
 	}
@@ -1085,6 +1085,7 @@ func (n *DockerNetwork) SetTerminationSignal(signal chan bool) {
 // DockerProvider implements the ContainerProvider interface
 type DockerProvider struct {
 	*DockerProviderOptions
+	runtime   RuntimeConfig
 	client    client.APIClient
 	host      string
 	hostCache string
@@ -1095,6 +1096,12 @@ type DockerProvider struct {
 // Client gets the docker client used by the provider
 func (p *DockerProvider) Client() client.APIClient {
 	return p.client
+}
+
+// RuntimeConfig returns the selected runtime's connection settings. Modules that
+// construct additional Docker clients must use its endpoint when DockerHost is set.
+func (p *DockerProvider) RuntimeConfig() RuntimeConfig {
+	return p.runtime
 }
 
 // Close closes the docker client used by the provider
@@ -1116,7 +1123,7 @@ var _ ContainerProvider = (*DockerProvider)(nil)
 // BuildImage will build and image from context and Dockerfile, then return the tag
 func (p *DockerProvider) BuildImage(ctx context.Context, img ImageBuildInfo) (string, error) {
 	var buildOptions client.ImageBuildOptions
-	resp, err := backoff.RetryNotifyWithData(
+	resp, err := retry(ctx,
 		func() (client.ImageBuildResult, error) {
 			var err error
 			buildOptions, err = img.BuildOptions()
@@ -1136,10 +1143,9 @@ func (p *DockerProvider) BuildImage(ctx context.Context, img ImageBuildInfo) (st
 
 			return resp, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			p.Logger.Printf("Failed to build image: %s, will retry", err)
-		},
+		}),
 	)
 	if err != nil {
 		return "", err // Error is already wrapped.
@@ -1194,8 +1200,7 @@ func (p *DockerProvider) CreateContainer(ctx context.Context, req ContainerReque
 		return nil, err
 	}
 
-	// always append the hub substitutor after the user-defined ones
-	req.ImageSubstitutors = append(req.ImageSubstitutors, newPrependHubRegistry(p.config.HubImageNamePrefix))
+	req.ImageSubstitutors = p.imageSubstitutors(req)
 
 	var platform *specs.Platform
 
@@ -1223,16 +1228,9 @@ func (p *DockerProvider) CreateContainer(ctx context.Context, req ContainerReque
 			return nil, err
 		}
 	} else {
-		for _, is := range req.ImageSubstitutors {
-			modifiedTag, err := is.Substitute(imageName)
-			if err != nil {
-				return nil, fmt.Errorf("failed to substitute image %s with %s: %w", imageName, is.Description(), err)
-			}
-
-			if modifiedTag != imageName {
-				p.Logger.Printf("✍🏼 Replacing image with %s. From: %s to %s\n", is.Description(), imageName, modifiedTag)
-				imageName = modifiedTag
-			}
+		imageName, err = p.substituteImage(imageName, req.ImageSubstitutors)
+		if err != nil {
+			return nil, err
 		}
 
 		if req.ImagePlatform != "" {
@@ -1400,6 +1398,29 @@ func (p *DockerProvider) CreateContainer(ctx context.Context, req ContainerReque
 	return ctr, nil
 }
 
+// imageSubstitutors returns the image substitutors applied to req's image,
+// which are req's own followed by the hub registry prefix.
+func (p *DockerProvider) imageSubstitutors(req ContainerRequest) []ImageSubstitutor {
+	return append(req.ImageSubstitutors, newPrependHubRegistry(p.config.HubImageNamePrefix))
+}
+
+// substituteImage returns image with substitutors applied in order.
+func (p *DockerProvider) substituteImage(image string, substitutors []ImageSubstitutor) (string, error) {
+	for _, is := range substitutors {
+		modifiedTag, err := is.Substitute(image)
+		if err != nil {
+			return "", fmt.Errorf("failed to substitute image %s with %s: %w", image, is.Description(), err)
+		}
+
+		if modifiedTag != image {
+			p.Logger.Printf("✍🏼 Replacing image with %s. From: %s to %s\n", is.Description(), image, modifiedTag)
+			image = modifiedTag
+		}
+	}
+
+	return image, nil
+}
+
 func (p *DockerProvider) findContainerByName(ctx context.Context, name string) (*container.Summary, error) {
 	if name == "" {
 		return nil, nil
@@ -1422,7 +1443,7 @@ func (p *DockerProvider) findContainerByName(ctx context.Context, name string) (
 }
 
 func (p *DockerProvider) waitContainerCreation(ctx context.Context, name string) (*container.Summary, error) {
-	return backoff.RetryNotifyWithData(
+	return retry(ctx,
 		func() (*container.Summary, error) {
 			c, err := p.findContainerByName(ctx, name)
 			if err != nil {
@@ -1437,13 +1458,12 @@ func (p *DockerProvider) waitContainerCreation(ctx context.Context, name string)
 			}
 			return c, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, duration time.Duration) {
+		backoff.WithNotify(func(err error, duration time.Duration) {
 			if errdefs.IsNotFound(err) {
 				return
 			}
 			p.Logger.Printf("Waiting for container. Got an error: %v; Retrying in %d seconds", err, duration/time.Second)
-		},
+		}),
 	)
 }
 
@@ -1562,33 +1582,33 @@ func (p *DockerProvider) attemptToPullImage(ctx context.Context, tag string, pul
 		}
 	}
 
-	var pull io.ReadCloser
-	err = backoff.RetryNotify(
-		func() error {
-			pull, err = p.client.ImagePull(ctx, tag, pullOpt)
+	pull, err := retry(ctx,
+		func() (client.ImagePullResponse, error) {
+			pull, err := p.client.ImagePull(ctx, tag, pullOpt)
 			if err != nil {
 				if isPermanentClientError(err) {
-					return backoff.Permanent(err)
+					return nil, backoff.Permanent(err)
 				}
-				return err
+				return nil, err
 			}
 			defer p.Close()
 
-			return nil
+			return pull, nil
 		},
-		backoff.WithContext(backoff.NewExponentialBackOff(), ctx),
-		func(err error, _ time.Duration) {
+		backoff.WithNotify(func(err error, _ time.Duration) {
 			p.Logger.Printf("Failed to pull image: %s, will retry", err)
-		},
+		}),
 	)
 	if err != nil {
 		return err
 	}
 	defer pull.Close()
 
-	// download of docker image finishes at EOF of the pull request
-	_, err = io.Copy(io.Discard, pull)
-	return err
+	// Wait for completion and propagate errors reported in the JSON stream.
+	if err := pull.Wait(ctx); err != nil {
+		return fmt.Errorf("pull image %s: %w", tag, err)
+	}
+	return nil
 }
 
 // Health measure the healthiness of the provider. Right now we leverage the
@@ -1638,6 +1658,9 @@ func (p *DockerProvider) DaemonHost(ctx context.Context) (string, error) {
 }
 
 func (p *DockerProvider) daemonHostLocked(ctx context.Context) (string, error) {
+	if p.runtime.PublishedHost != "" {
+		return p.runtime.PublishedHost, nil
+	}
 	if p.hostCache != "" {
 		return p.hostCache, nil
 	}
@@ -1810,17 +1833,31 @@ func (p *DockerProvider) ensureDefaultNetworkLocked(ctx context.Context) (string
 	// TODO: remove once we have docker context support via #2810
 	// Prefer the default bridge network if it exists.
 	// This makes the results stable as network list order is not guaranteed.
+	var fallbackNetwork string
 	for _, nw := range networkResources.Items {
 		switch nw.Name {
 		case p.defaultBridgeNetworkName:
 			p.defaultNetwork = p.defaultBridgeNetworkName
 			return p.defaultNetwork, nil
 		case ReaperDefault:
-			p.defaultNetwork = ReaperDefault
+			fallbackNetwork = ReaperDefault
 		}
 	}
 
-	if p.defaultNetwork != "" {
+	// A compatible runtime may list the default network under an alias: Podman
+	// lists "bridge", but container creation requires its native name "podman".
+	// Inspect the configured name before choosing or creating a fallback.
+	if p.defaultBridgeNetworkName != Bridge {
+		if _, err := p.client.NetworkInspect(ctx, p.defaultBridgeNetworkName, client.NetworkInspectOptions{}); err == nil {
+			p.defaultNetwork = p.defaultBridgeNetworkName
+			return p.defaultNetwork, nil
+		} else if !errdefs.IsNotFound(err) {
+			return "", fmt.Errorf("inspect default network: %w", err)
+		}
+	}
+
+	if fallbackNetwork != "" {
+		p.defaultNetwork = fallbackNetwork
 		return p.defaultNetwork, nil
 	}
 

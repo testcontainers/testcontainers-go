@@ -1,0 +1,135 @@
+name: Release Testcontainers for Go
+run-name: Release (${{ inputs.operation }}, ${{ inputs.next_bump }} bump)
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Preview changes or publish the release
+        type: choice
+        options: [preview, publish]
+        default: preview
+      next_bump:
+        description: Next development version bump
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-testcontainers-go
+  queue: max
+
+jobs:
+  authorize:
+    if: github.repository == 'testcontainers/testcontainers-go'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a maintainer on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTER: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::Select main when running the release workflow."
+            exit 1
+          fi
+          allowed="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$REQUESTER/permission" \
+            --jq '.permission == "admin" or .role_name == "maintain"')"
+          if [[ "$allowed" != true ]]; then
+            echo "::error::The release workflow requires the Maintain or Admin repository role."
+            exit 1
+          fi
+
+  preview:
+    needs: authorize
+    if: inputs.operation == 'preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Preview release changes
+        env:
+          BUMP_TYPE: ${{ inputs.next_bump }}
+        run: |
+          DRY_RUN=true ./scripts/release.sh
+          DRY_RUN=false ./scripts/pre-release.sh
+          git add --intent-to-add -- mkdocs.yml docs modules
+          git diff --check
+          git diff --stat >> "$GITHUB_STEP_SUMMARY"
+          git diff
+
+  publish:
+    needs: authorize
+    if: inputs.operation == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    concurrency:
+      group: testcontainers-go-release-notes
+      queue: max
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build release and development commits
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP_TYPE: ${{ inputs.next_bump }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          ./scripts/release.sh build
+      - name: Create release app token
+        if: steps.build.outputs.needs_push == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          client-id: Iv23lixatjePuGEjYEpw
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - name: Push main and release tags together
+        if: steps.build.outputs.needs_push == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          gh auth setup-git --hostname github.com
+          ./scripts/release.sh push "$VERSION"
+      - name: Publish release notes
+        id: notes
+        if: steps.build.outputs.published == 'false'
+        uses: release-drafter/release-drafter@d1a19e60e81a7e650d00a7de9277f87e439117ea # v7.11.0
+        with:
+          commitish: ${{ steps.build.outputs.commit }}
+          name: ${{ steps.build.outputs.version }}
+          tag: ${{ steps.build.outputs.version }}
+          version: ${{ steps.build.outputs.version }}
+          publish: true
+      - name: Request the released modules from the Go proxy
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+          RELEASE_URL: ${{ steps.notes.outputs.html_url || steps.build.outputs.release_url }}
+        run: |
+          printf 'GitHub release: %s\n' "$RELEASE_URL" >> "$GITHUB_STEP_SUMMARY"
+          ./scripts/release.sh proxy "$VERSION"

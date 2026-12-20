@@ -2,6 +2,7 @@ package testcontainers
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,14 @@ func TestCustomHubSubstitutor(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equalf(t, "quay.io/foo/foo:latest", img, "expected quay.io/foo/foo:latest, got %s", img)
+	})
+	t.Run("should not substitute the image if it explicitly includes docker.io", func(t *testing.T) {
+		s := NewCustomHubSubstitutor("quay.io")
+
+		img, err := s.Substitute("docker.io/foo/foo:latest")
+		require.NoError(t, err)
+
+		require.Equalf(t, "docker.io/foo/foo:latest", img, "expected docker.io/foo/foo:latest, got %s", img)
 	})
 	t.Run("should not substitute the image if hub image name prefix config exist", func(t *testing.T) {
 		t.Cleanup(config.Reset)
@@ -86,6 +95,24 @@ func TestPrependHubRegistrySubstitutor(t *testing.T) {
 			require.Equalf(t, "quay.io/foo:latest", img, "expected quay.io/foo:latest, got %s", img)
 		})
 
+		t.Run("explicitly including docker.io", func(t *testing.T) {
+			s := newPrependHubRegistry("my-registry")
+
+			img, err := s.Substitute("docker.io/foo:latest")
+			require.NoError(t, err)
+
+			require.Equalf(t, "docker.io/foo:latest", img, "expected docker.io/foo:latest, got %s", img)
+		})
+
+		t.Run("explicitly including DOCKER.IO", func(t *testing.T) {
+			s := newPrependHubRegistry("my-registry")
+
+			img, err := s.Substitute("DOCKER.IO/foo:latest")
+			require.NoError(t, err)
+
+			require.Equalf(t, "DOCKER.IO/foo:latest", img, "expected DOCKER.IO/foo:latest, got %s", img)
+		})
+
 		t.Run("explicitly including registry.hub.docker.com/library", func(t *testing.T) {
 			s := newPrependHubRegistry("my-registry")
 
@@ -121,6 +148,7 @@ func TestSubstituteBuiltImage(t *testing.T) {
 		json, err := c.Inspect(context.Background())
 		require.NoError(t, err)
 
-		require.Equalf(t, "my-registry/my-repo:my-image", json.Config.Image, "expected my-registry/my-repo:my-image, got %s", json.Config.Image)
+		// Podman expands Docker Hub image names when inspecting containers.
+		require.Equal(t, "my-registry/my-repo:my-image", strings.TrimPrefix(json.Config.Image, "docker.io/"))
 	})
 }
