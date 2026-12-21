@@ -130,6 +130,10 @@
             "path": "../modules/grafana-lgtm"
         },
         {
+            "name": "module / iggy",
+            "path": "../modules/iggy"
+        },
+        {
             "name": "module / inbucket",
             "path": "../modules/inbucket"
         },

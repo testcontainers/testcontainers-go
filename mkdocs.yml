@@ -106,6 +106,7 @@ nav:
         - modules/garage.md
         - modules/gcloud.md
         - modules/grafana-lgtm.md
+        - modules/iggy.md
         - modules/inbucket.md
         - modules/influxdb.md
         - modules/k3s.md
