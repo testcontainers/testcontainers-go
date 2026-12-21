@@ -9,7 +9,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +35,7 @@ type Provider struct {
 	config       testcontainers.RuntimeConfig
 	err          error
 	run          commandRunner
+	portsSDK     sdkPortReader
 	deleteSDK    func(context.Context) error
 	name         string
 	proxy        proxyServer
@@ -117,7 +117,8 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 		return
 	}
 
-	dockerURL, discoverErr := discoverDockerURL(ctx, run, name, hostPort)
+	runtime := sandboxRuntime{name: name, run: run, portsSDK: p.portsSDK, workspace: cfg.workspace, bindRoots: cfg.bindRoots}
+	dockerURL, discoverErr := runtime.discoverDockerURL(ctx, hostPort)
 	if discoverErr != nil {
 		err = errors.Join(discoverErr, p.cleanupAfterFailure())
 		return
@@ -130,7 +131,8 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 	if factory == nil {
 		factory = newDockerProxy
 	}
-	proxy, proxyErr := factory(ctx, sandboxRuntime{name: name, run: run, dockerURL: dockerURL, workspace: cfg.workspace, bindRoots: cfg.bindRoots})
+	runtime.dockerURL = dockerURL
+	proxy, proxyErr := factory(ctx, runtime)
 	if proxyErr != nil {
 		err = errors.Join(fmt.Errorf("start sbx Docker proxy: %w", proxyErr), p.cleanupAfterFailure())
 		return
@@ -242,6 +244,7 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 		} else {
 			p.name = ""
 			p.deleteSDK = nil
+			p.portsSDK = nil
 			p.proxy = nil
 		}
 	}
@@ -258,25 +261,14 @@ func newSandboxName() (string, error) {
 	return fmt.Sprintf("tc-go-%s-%s-%s-%s-%s", hex.EncodeToString(id[:4]), hex.EncodeToString(id[4:6]), hex.EncodeToString(id[6:8]), hex.EncodeToString(id[8:10]), hex.EncodeToString(id[10:])), nil
 }
 
-type publishedPort struct {
-	HostIP      string `json:"host_ip"`
-	HostPort    int    `json:"host_port"`
-	SandboxPort int    `json:"sandbox_port"`
-	Protocol    string `json:"protocol"`
-}
-
-func discoverDockerURL(ctx context.Context, run commandRunner, name string, expectedPort int) (*url.URL, error) {
+func (r sandboxRuntime) discoverDockerURL(ctx context.Context, expectedPort int) (*url.URL, error) {
 	if expectedPort < 1 || expectedPort > 65535 {
 		return nil, fmt.Errorf("invalid expected sbx Docker host port %d", expectedPort)
 	}
 	endpoint := net.JoinHostPort("127.0.0.1", strconv.Itoa(expectedPort))
-	output, err := run(ctx, "ports", name, "--format", "json")
+	ports, err := r.listPublished(ctx, true)
 	if err != nil {
 		return nil, fmt.Errorf("discover sbx Docker port: %w", err)
-	}
-	var ports []publishedPort
-	if err := json.Unmarshal(output, &ports); err != nil {
-		return nil, fmt.Errorf("decode sbx published ports: %w", err)
 	}
 	found := false
 	for _, port := range ports {

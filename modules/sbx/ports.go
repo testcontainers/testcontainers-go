@@ -275,7 +275,7 @@ func (m *portManager) unpublish(ctx context.Context, publication portPublication
 	if err != nil {
 		return fmt.Errorf("sandbox %q port %s: unpublish with sbx: %w", m.runtime.name, publication.spec(), err)
 	}
-	published, err := m.listPublished(ctx)
+	published, err := m.runtime.listPublished(ctx, publication.isTCP())
 	if err != nil {
 		return fmt.Errorf("sandbox %q port %s: verify sbx unpublish: %w", m.runtime.name, publication.spec(), err)
 	}
@@ -290,4 +290,29 @@ func boundedContext(parent context.Context, maximum time.Duration) (context.Cont
 		return context.WithCancel(parent)
 	}
 	return context.WithTimeout(parent, maximum)
+}
+
+func (p portPublication) isTCP() bool { return p.Protocol == "tcp" || p.Protocol == "tcp4" }
+
+func (r sandboxRuntime) listPublished(ctx context.Context, tcpOnly bool) ([]portPublication, error) {
+	commandCtx, cancel := boundedContext(ctx, portCommandTimeout)
+	defer cancel()
+	if tcpOnly && r.portsSDK != nil {
+		ports, complete, err := r.portsSDK(commandCtx)
+		if err != nil {
+			return nil, fmt.Errorf("sandbox %q: list TCP ports: %w", r.name, err)
+		}
+		if complete {
+			return ports, nil
+		}
+	}
+	output, err := r.run(commandCtx, "ports", r.name, "--format", "json")
+	if err != nil {
+		return nil, fmt.Errorf("sandbox %q: list published ports: %w", r.name, err)
+	}
+	var ports []portPublication
+	if err := json.Unmarshal(output, &ports); err != nil {
+		return nil, fmt.Errorf("sandbox %q: decode published ports %q: %w", r.name, string(output), err)
+	}
+	return ports, nil
 }

@@ -2,10 +2,10 @@ package sbx
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,7 +271,7 @@ func (m *portManager) beginStart(ctx context.Context, containerRef string) (func
 				continue
 			}
 			if !listedPublished {
-				published, err = m.listPublished(ctx)
+				published, err = m.runtime.listPublished(ctx, record.tcpOnly())
 				listedPublished = true
 			}
 			if err != nil {
@@ -467,7 +467,7 @@ func (m *portManager) releaseRecordLocked(ctx context.Context, record *container
 		}
 		if !lease.exact {
 			if !listedPublished {
-				published, listErr = m.listPublished(ctx)
+				published, listErr = m.runtime.listPublished(ctx, record.tcpOnly())
 				listedPublished = true
 			}
 			if listErr != nil {
@@ -635,7 +635,8 @@ func (m *portManager) reconcileOrphans(ctx context.Context) error {
 	m.ensureOrphanIDsLocked()
 	captured := append([]orphanLease(nil), m.orphans...)
 	m.mu.Unlock()
-	published, err := m.listPublished(ctx)
+	tcpOnly := !slices.ContainsFunc(captured, func(o orphanLease) bool { return !o.port.desired.isTCP() })
+	published, err := m.runtime.listPublished(ctx, tcpOnly)
 	if err != nil {
 		return err
 	}
@@ -701,20 +702,6 @@ func containsPublication(ports []portPublication, want portPublication) bool {
 	return false
 }
 
-func (m *portManager) listPublished(ctx context.Context) ([]portPublication, error) {
-	commandCtx, cancel := boundedContext(ctx, portCommandTimeout)
-	defer cancel()
-	output, err := m.runtime.run(commandCtx, "ports", m.runtime.name, "--format", "json")
-	if err != nil {
-		return nil, fmt.Errorf("sandbox %q: list published ports: %w", m.runtime.name, err)
-	}
-	var ports []portPublication
-	if err := json.Unmarshal(output, &ports); err != nil {
-		return nil, fmt.Errorf("sandbox %q: decode published ports %q: %w", m.runtime.name, string(output), err)
-	}
-	return ports, nil
-}
-
 func (m *portManager) close(ctx context.Context) error {
 	m.closeMu.Lock()
 	defer m.closeMu.Unlock()
@@ -763,4 +750,8 @@ func (m *portManager) close(ctx context.Context) error {
 
 func freshPortOperationContext() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), portOperationTimeout)
+}
+
+func (r *containerLease) tcpOnly() bool {
+	return !slices.ContainsFunc(r.ports, func(p leasedPort) bool { return !p.desired.isTCP() })
 }

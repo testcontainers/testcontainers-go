@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -44,6 +45,9 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 	// using the handle's stale If-Match header.
 	p.mu.Lock()
 	p.name = name
+	if features.Actions["port.list"].Served {
+		p.portsSDK = sdkPorts(box)
+	}
 	p.deleteSDK = func(ctx context.Context) error { return client.Sandboxes.Delete(ctx, box.ID()) }
 	p.mu.Unlock()
 
@@ -54,4 +58,42 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 		return fmt.Errorf("publish sbx Docker API: %w", err)
 	}
 	return nil
+}
+
+// sdkPortReader reports whether the SDK provided a complete TCP snapshot.
+// A missing host field is unknown, not evidence that a lease was released.
+type sdkPortReader func(context.Context) (ports []portPublication, complete bool, err error)
+
+func sdkPorts(box *sandbox.Sandbox) sdkPortReader {
+	return func(ctx context.Context) ([]portPublication, bool, error) {
+		var ports []portPublication
+		for port, err := range box.Ports(ctx, sandbox.ListPortsOptions{}) {
+			if errors.Is(err, sandbox.ErrNotSupported) {
+				return nil, false, nil
+			}
+			if err != nil {
+				return nil, false, err
+			}
+			if len(port.Bindings) == 0 || port.Number < 1 || port.Number > 65535 {
+				return nil, false, nil
+			}
+			for _, binding := range port.Bindings {
+				if binding.HostIP == nil || binding.HostPort == nil || *binding.HostPort < 1 || *binding.HostPort > 65535 {
+					return nil, false, nil
+				}
+				switch binding.Protocol {
+				case sandbox.PortProtocolTCP, sandbox.PortProtocolTCP4, sandbox.PortProtocolTCP6:
+				default:
+					return nil, false, nil
+				}
+				protocol := string(binding.Protocol)
+				// Lease records use tcp4 for explicit IPv4 loopback mappings.
+				if protocol == "tcp" && *binding.HostIP == "127.0.0.1" {
+					protocol = "tcp4"
+				}
+				ports = append(ports, portPublication{HostIP: *binding.HostIP, HostPort: *binding.HostPort, SandboxPort: port.Number, Protocol: protocol})
+			}
+		}
+		return ports, true, nil
+	}
 }
