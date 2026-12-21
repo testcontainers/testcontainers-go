@@ -2,9 +2,11 @@ package sbx
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,10 +59,13 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 		return ctx.Err()
 	}
 	action := features.Actions["sandbox.create"]
-	if err != nil || !action.Served || !slices.Contains(action.Inputs, "storage.host_path") {
+	if err != nil || !action.Served || !slices.Contains(action.Inputs, "storage.host_path") ||
+		!features.Actions["sandbox.get"].Served || !features.Actions["sandbox.list"].Served || !features.Actions["sandbox.delete"].Served {
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
+	token := rand.Text()
 	create := []sandbox.CreateOption{
+		sandbox.WithSpecLabels(map[string]string{ownershipLabel: token}),
 		sandbox.WithCreateDisplayName(name),
 		sandbox.WithSpecKit(baseImage),
 		sandbox.WithSpecKit(dockerTCPKit),
@@ -69,11 +74,26 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 	for _, kit := range opts.kits {
 		create = append(create, sandbox.WithSpecKit(kit))
 	}
-	box, err := client.Sandboxes.Create(ctx, create...)
+	op, err := client.Sandboxes.BeginCreate(ctx, create...)
 	if err != nil {
+		// A transport failure or undecodable response may hide an accepted
+		// request. Reconcile by label during cleanup, never by name alone.
+		apiErr, ok := errors.AsType[*sandbox.Error](err)
+		rejected := ok && apiErr.StatusCode >= http.StatusBadRequest && apiErr.StatusCode < http.StatusInternalServerError && apiErr.StatusCode != http.StatusRequestTimeout
+		if !rejected && !errors.Is(err, sandbox.ErrNotSupported) {
+			p.trackSandbox(name, &ownedSandbox{client: client, token: token})
+		}
 		return fmt.Errorf("create local sandbox %q: %w", name, err)
 	}
-	p.trackSandbox(client, box, name, features)
+	// Wait can fail even after the daemon has created the sandbox.
+	p.trackSandbox(name, &ownedSandbox{client: client, id: op.ResourceID(), token: token})
+	box, err := op.Wait(ctx)
+	if err != nil {
+		return fmt.Errorf("wait for local sandbox %q: %w", name, err)
+	}
+	if features.Actions["port.list"].Served {
+		p.portsSDK = sdkPorts(box)
+	}
 
 	// CreatePort only accepts the sandbox port. Docker's unauthenticated
 	// endpoint must be bound explicitly to the selected IPv4 loopback port.
@@ -122,25 +142,37 @@ func sdkPorts(box *sandbox.Sandbox) sdkPortReader {
 	}
 }
 
+const ownershipLabel = "org.testcontainers.sbx.owner"
+
 type ownedSandbox struct {
 	client *sandbox.Client
-	box    *sandbox.Sandbox
+	id     string
+	token  string
 }
 
-// Publishing ports changes the revision. Delete by immutable ID without
-// using the handle's stale If-Match header.
-func (s *ownedSandbox) delete(ctx context.Context) error {
-	return s.client.Sandboxes.Delete(ctx, s.box.ID())
+// Persist a recovered ID across failed deletes. A missing result may mean
+// creation is still in flight, so leave cleanup retryable.
+func (s *ownedSandbox) delete(ctx context.Context, name string) error {
+	if s.id == "" {
+		box, err := s.client.Sandboxes.GetByDisplayName(ctx, name)
+		if err != nil {
+			return fmt.Errorf("resolve uncertain sandbox creation: %w", err)
+		}
+		if s.token == "" || box.ID() == "" || box.DisplayName() != name || box.Info().Labels[ownershipLabel] != s.token {
+			return errors.New("cannot verify sandbox ownership")
+		}
+		s.id = box.ID()
+	}
+	// Publishing ports changes the revision. Delete by immutable ID without
+	// using the handle's stale If-Match header.
+	return s.client.Sandboxes.Delete(ctx, s.id)
 }
 
-func (p *Provider) trackSandbox(client *sandbox.Client, box *sandbox.Sandbox, name string, features sandbox.Features) {
+func (p *Provider) trackSandbox(name string, owned *ownedSandbox) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.name = name
-	p.ownedSDK = &ownedSandbox{client: client, box: box}
-	if features.Actions["port.list"].Served {
-		p.portsSDK = sdkPorts(box)
-	}
+	p.ownedSDK = owned
 }
 
 // adoptCLI runs only after successful creation and detached promotion. The
@@ -172,7 +204,10 @@ func (p *Provider) adoptCLI(ctx context.Context, cfg configuration, name string)
 	if err != nil || box.ID() != info.ID || box.DisplayName() != name {
 		return
 	}
-	p.trackSandbox(client, box, name, features)
+	p.trackSandbox(name, &ownedSandbox{client: client, id: box.ID()})
+	if features.Actions["port.list"].Served {
+		p.portsSDK = sdkPorts(box)
+	}
 }
 
 // sdkKits preserves CLI source precedence. A relative name like org/tools

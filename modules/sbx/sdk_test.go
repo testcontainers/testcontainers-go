@@ -20,7 +20,7 @@ import (
 )
 
 func TestLocalSDKLifecycle(t *testing.T) {
-	for _, scenario := range []string{"success", "publish failure", "create failure", "delete retry", "legacy daemon"} {
+	for _, scenario := range []string{"success", "publish failure", "create failure", "delete retry", "legacy daemon", "no delete", "readiness failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			var deletes atomic.Int32
 			opts := options{kits: []string{"example/tools:v1", "oci://docker.io/example/extra:latest"}}
@@ -28,11 +28,15 @@ func TestLocalSDKLifecycle(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v0/features":
+					if scenario == "no delete" {
+						fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.list":{"served":true},"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true}}}`)
+						return
+					}
 					if scenario == "legacy daemon" {
 						fmt.Fprint(w, `{"etag":"v1","actions":{}}`)
 						return
 					}
-					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true},"sandbox.delete":{"served":true},"port.list":{"served":true}}}`)
+					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.list":{"served":true},"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true},"sandbox.delete":{"served":true},"port.list":{"served":true}}}`)
 				case "POST /v0/sandboxes":
 					if scenario == "create failure" {
 						http.Error(w, "invalid", http.StatusBadRequest)
@@ -58,12 +62,16 @@ func TestLocalSDKLifecycle(t *testing.T) {
 					w.WriteHeader(http.StatusCreated)
 					fmt.Fprint(w, `{"id":"owned","status":"running","etag":"e1","display_name":"demo"}`)
 				case "GET /v0/sandboxes/owned":
+					if scenario == "readiness failure" {
+						http.Error(w, "failed", http.StatusForbidden)
+						return
+					}
 					fmt.Fprint(w, `{"id":"owned","status":"running","etag":"e1","display_name":"demo"}`)
 				case "DELETE /v0/sandboxes/owned":
 					if r.URL.Query().Get("force") != "true" || r.Header.Get("If-Match") != "" {
 						t.Error("expected unconditional forced delete")
 					}
-					if deletes.Add(1) == 1 && scenario == "delete retry" {
+					if deletes.Add(1) == 1 && (scenario == "delete retry" || scenario == "readiness failure") {
 						http.Error(w, "denied", http.StatusForbidden)
 						return
 					}
@@ -83,9 +91,20 @@ func TestLocalSDKLifecycle(t *testing.T) {
 			}}
 			err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, opts, "demo", 12345)
 			switch scenario {
-			case "legacy daemon":
+			case "legacy daemon", "no delete":
 				if err != nil || len(calls) != 2 || !strings.Contains(calls[0], "--kit example/tools:v1 --kit oci://docker.io/example/extra:latest") || calls[1] != "run --detach --name demo" {
 					t.Fatalf("fallback calls %v: %v", calls, err)
+				}
+				return
+			case "readiness failure":
+				if err == nil || len(calls) != 0 || p.ownedSDK == nil || p.ownedSDK.id != "owned" {
+					t.Fatalf("missing accepted ID: %v", err)
+				}
+				if err := p.cleanupAfterFailure(); err == nil {
+					t.Fatal("expected delete failure")
+				}
+				if err := p.cleanupResources(t.Context()); err != nil || deletes.Load() != 2 {
+					t.Fatalf("cleanup retry: %v", err)
 				}
 				return
 			case "create failure":
@@ -355,5 +374,55 @@ func TestSDKKitSources(t *testing.T) {
 	}
 	if (options{kits: []string{"example/tools"}, kitArgs: map[string]string{"tools.mode": "test"}}).sdkKits() {
 		t.Error("kit arguments require CLI resolution")
+	}
+}
+
+func TestAmbiguousSDKCreation(t *testing.T) {
+	var token atomic.Value
+	var lookups, deletes atomic.Int32
+	client := testLocalClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v0/features":
+			fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.list":{"served":true},"sandbox.get":{"served":true},"sandbox.delete":{"served":true}}}`)
+		case "POST /v0/sandboxes":
+			var body struct{ Labels map[string]string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Labels[ownershipLabel] == "" {
+				t.Errorf("missing ownership label: %v", err)
+			}
+			token.Store(body.Labels[ownershipLabel])
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, "{")
+		case "GET /v0/sandboxes":
+			if lookups.Add(1) == 1 {
+				fmt.Fprint(w, `{"sandboxes":[]}`)
+				return
+			}
+			fmt.Fprint(w, `{"sandboxes":[{"id":"candidate","display_name":"demo"}]}`)
+		case "GET /v0/sandboxes/candidate":
+			label := "someone-else"
+			if lookups.Load() > 2 {
+				label = token.Load().(string)
+			}
+			fmt.Fprintf(w, `{"id":"candidate","display_name":"demo","labels":{%q:%q}}`, ownershipLabel, label)
+		case "DELETE /v0/sandboxes/candidate":
+			deletes.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	var p Provider
+	if err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, options{}, "demo", 12345); err == nil {
+		t.Fatal("expected a malformed create response")
+	}
+	for range 2 {
+		if err := p.cleanupResources(t.Context()); err == nil || deletes.Load() != 0 {
+			t.Fatalf("unverified sandbox cleanup: %v", err)
+		}
+	}
+	if err := p.cleanupResources(t.Context()); err != nil || deletes.Load() != 1 {
+		t.Fatalf("verified sandbox cleanup: %v", err)
 	}
 }

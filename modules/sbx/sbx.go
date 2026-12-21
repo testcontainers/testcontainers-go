@@ -238,7 +238,7 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 	if p.name != "" {
 		var err error
 		if p.ownedSDK != nil {
-			err = p.ownedSDK.delete(ctx)
+			err = p.ownedSDK.delete(ctx, p.name)
 		} else {
 			_, err = p.run(ctx, "rm", "--force", p.name)
 			if err != nil && isMissingSandbox(err, p.name) {
