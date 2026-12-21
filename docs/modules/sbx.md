@@ -237,7 +237,7 @@ The script accepts `TESTCONTAINERS_SBX_BINARY` for a custom CLI, `TESTCONTAINERS
 TESTCONTAINERS_SBX_TIMEOUT=8m TESTCONTAINERS_SBX_GO_TEST_TIMEOUT=45m ./scripts/test-sbx.sh all
 ```
 
-CI runs the same `all` mode on Ubuntu 24.04 with Go `1.26.x` and `1.27.x` when sbx, core runtime, Compose, or sbx CI files change. The shared Go test workflow installs sbx through the existing per-module dependency hook, selecting `modules/sbx` for this runtime. A machine without working sandbox virtualization cannot run these real tests.
+CI runs the same `all` mode on Ubuntu 24.04 with Go `1.27.x` when sbx, core runtime, Compose, or sbx CI files change. The shared Go test workflow installs sbx through the existing per-module dependency hook, selecting `modules/sbx` for this runtime. A machine without working sandbox virtualization cannot run these real tests.
 
 CI uses the organization secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; the caller passes both explicitly to the shared Go test workflow. The account and token must be accepted by `sbx login --username <username> --password-stdin` and satisfy applicable sbx organization policy. Login, tests, and final logout use a unique CLI namespace derived from the workflow run, attempt, and Go matrix leg. Missing credentials fail trusted runs before installation; whitespace-only credentials fail login validation.
 
