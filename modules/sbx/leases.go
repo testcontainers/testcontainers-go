@@ -694,8 +694,10 @@ func (m *portManager) ensureOrphanIDsLocked() {
 }
 
 func containsPublication(ports []portPublication, want portPublication) bool {
+	// Normalize only for comparison. Keep the original CLI tuple for removal.
+	want = want.canonicalLoopback()
 	for _, port := range ports {
-		if port == want {
+		if port.canonicalLoopback() == want {
 			return true
 		}
 	}

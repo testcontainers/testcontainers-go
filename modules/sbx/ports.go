@@ -324,3 +324,10 @@ func (r sandboxRuntime) listPublished(ctx context.Context, tcpOnly bool) ([]port
 	}
 	return ports, nil
 }
+
+func (p portPublication) canonicalLoopback() portPublication {
+	if p.HostIP == "127.0.0.1" && p.Protocol == "tcp" {
+		p.Protocol = "tcp4"
+	}
+	return p
+}

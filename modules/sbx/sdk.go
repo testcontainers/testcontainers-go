@@ -130,12 +130,7 @@ func sdkPorts(box *sandbox.Sandbox) sdkPortReader {
 				default:
 					return nil, false, nil
 				}
-				protocol := string(binding.Protocol)
-				// Lease records use tcp4 for explicit IPv4 loopback mappings.
-				if protocol == "tcp" && *binding.HostIP == "127.0.0.1" {
-					protocol = "tcp4"
-				}
-				ports = append(ports, portPublication{HostIP: *binding.HostIP, HostPort: *binding.HostPort, SandboxPort: port.Number, Protocol: protocol})
+				ports = append(ports, portPublication{HostIP: *binding.HostIP, HostPort: *binding.HostPort, SandboxPort: port.Number, Protocol: string(binding.Protocol)})
 			}
 		}
 		return ports, true, nil
