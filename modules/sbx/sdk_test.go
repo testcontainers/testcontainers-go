@@ -126,7 +126,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 	}
 }
 
-func testLocalClient(t *testing.T, handler http.HandlerFunc) *sandbox.Client {
+func testDaemonSocket(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
 	server := httptest.NewUnstartedServer(handler)
 	server.Listener.Close()
@@ -144,7 +144,12 @@ func testLocalClient(t *testing.T, handler http.HandlerFunc) *sandbox.Client {
 	server.Listener = listener
 	server.Start()
 	t.Cleanup(server.Close)
-	client, err := sandbox.NewLocalClient(sandbox.WithLocalSocketPath(socket))
+	return socket
+}
+
+func testLocalClient(t *testing.T, handler http.HandlerFunc) *sandbox.Client {
+	t.Helper()
+	client, err := sandbox.NewLocalClient(sandbox.WithLocalSocketPath(testDaemonSocket(t, handler)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,5 +237,36 @@ func TestVerifyUnpublishByProtocol(t *testing.T) {
 				t.Fatalf("UDP calls %v, error %v", calls, err)
 			}
 		})
+	}
+}
+
+func TestNamedDaemon(t *testing.T) {
+	socket := testDaemonSocket(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v0/features" {
+			t.Errorf("unexpected request %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"etag":"named","actions":{}}`)
+	})
+	response := fmt.Sprintf(`{"status":"running","socket":%q}`, socket)
+	p := Provider{run: func(_ context.Context, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") != "daemon status --format json" {
+			t.Fatalf("unexpected command %v", args)
+		}
+		return []byte(response), nil
+	}}
+	client, err := p.localClient(t.Context(), "tc-tests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	features, err := client.Features.Get(t.Context())
+	if err != nil || features.ETag != "named" {
+		t.Fatalf("named daemon features %v: %v", features, err)
+	}
+	for _, invalid := range []string{"bad JSON", `{"status":"running"}`, `{"status":"stopped","socket":"/tmp/inactive"}`} {
+		response = invalid
+		if _, err := p.localClient(t.Context(), "tc-tests"); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
 	}
 }

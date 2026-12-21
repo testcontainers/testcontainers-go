@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,15 +11,38 @@ import (
 )
 
 func (p *Provider) create(ctx context.Context, cfg configuration, opts options, name string, hostPort int) error {
-	// The CLI resolves namespaces, custom kit sources and shared kit arguments.
-	if cfg.binary != "sbx" || cfg.appName != "" || len(opts.kits) > 0 || len(opts.kitArgs) > 0 {
+	// The CLI resolves custom kit sources and shared kit arguments.
+	if cfg.binary != "sbx" || len(opts.kits) > 0 || len(opts.kitArgs) > 0 {
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
-	client, err := sandbox.NewLocalClient()
+	client, err := p.localClient(ctx, cfg.appName)
 	if err != nil {
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
 	return p.createLocal(ctx, client, cfg, name, hostPort)
+}
+
+// The configured runner already supplies --app-name. Ask the CLI for the
+// actual socket, including any platform-specific short path or named pipe.
+func (p *Provider) localClient(ctx context.Context, appName string) (*sandbox.Client, error) {
+	if appName == "" {
+		return sandbox.NewLocalClient()
+	}
+	data, err := p.run(ctx, "daemon", "status", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var daemon struct {
+		Status string `json:"status"`
+		Socket string `json:"socket"`
+	}
+	if err := json.Unmarshal(data, &daemon); err != nil {
+		return nil, err
+	}
+	if daemon.Status != "running" || daemon.Socket == "" {
+		return nil, fmt.Errorf("no running sbx daemon for namespace %q", appName)
+	}
+	return sandbox.NewLocalClient(sandbox.WithLocalSocketPath(daemon.Socket))
 }
 
 func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg configuration, name string, hostPort int) error {

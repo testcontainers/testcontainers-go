@@ -34,7 +34,7 @@ The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandbox
 
 Keep the `sbx` CLI installed. When the daemon supports listing ports, the provider reads TCP bindings through the SDK to verify the Docker endpoint and track container ports. It uses the CLI for incomplete binding data or checks that include UDP. The provider also uses the CLI to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
 
-The provider uses the CLI for the entire lifecycle when you configure a custom executable, a named CLI namespace, additional kits, or kit arguments. It also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. The CLI path runs `sbx run --detach` after creation. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
+The provider uses the CLI for the entire lifecycle when you configure a custom executable, additional kits, or kit arguments. It also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. The CLI path runs `sbx run --detach` after creation. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
 
 ## Module Reference
 
@@ -110,6 +110,8 @@ By default, only the workspace is allowed. Call `WithBindRoots()` to clear inher
 - Since <a href="https://github.com/testcontainers/testcontainers-go/releases/tag/v0.45.0"><span class="tc-version">:material-tag: v0.45.0</span></a>
 
 `WithAppName(name string)` sets the CLI namespace for every sbx command, overriding `TESTCONTAINERS_SBX_APP_NAME`. Names accept up to 20 ASCII letters, digits, hyphens, and underscores. Later values replace earlier ones.
+
+For a named namespace, the provider reads the socket from `sbx --app-name <name> daemon status --format json` and connects the SDK to that daemon. If discovery fails, the provider keeps using the named CLI namespace.
 
 The default is the CLI's default namespace. Call `WithAppName("")` to clear an inherited namespace. Authenticate the chosen namespace before running tests, for example with `sbx --app-name tc-tests login`.
 
