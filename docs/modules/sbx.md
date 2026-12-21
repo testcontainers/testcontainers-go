@@ -34,7 +34,7 @@ The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandbox
 
 Keep the `sbx` CLI installed. When the daemon supports listing ports, the provider reads TCP bindings through the SDK to verify the Docker endpoint and track container ports. It uses the CLI for incomplete binding data or checks that include UDP. The provider also uses the CLI to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
 
-The provider uses the CLI for the entire lifecycle when you configure a custom executable, additional kits, or kit arguments. It also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. The CLI path runs `sbx run --detach` after creation. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
+A custom executable keeps the entire lifecycle on the CLI. Additional kits or kit arguments select CLI creation. It also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. After `sbx run --detach`, the provider compares the sandbox ID and name from `sbx inspect` with the SDK response. When both match on a compatible daemon, the SDK handles port discovery and cleanup. Otherwise the provider continues using the CLI. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
 
 ## Module Reference
 

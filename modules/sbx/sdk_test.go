@@ -270,3 +270,61 @@ func TestNamedDaemon(t *testing.T) {
 		}
 	}
 }
+
+func TestAdoptCLISandbox(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, display string
+		adopt             bool
+	}{
+		{"matching", "owned", "demo", true},
+		{"different ID", "other", "demo", false},
+		{"different name", "owned", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deleted atomic.Bool
+			socket := testDaemonSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "GET /v0/features":
+					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.get":{"served":true},"sandbox.delete":{"served":true},"port.list":{"served":true}}}`)
+				case "GET /v0/sandboxes/owned":
+					fmt.Fprintf(w, `{"id":%q,"display_name":%q,"status":"running","etag":"e1"}`, tc.id, tc.display)
+				case "DELETE /v0/sandboxes/owned":
+					deleted.Store(true)
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			var calls []string
+			p := Provider{run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, args[0])
+				switch args[0] {
+				case "daemon":
+					return fmt.Appendf(nil, `{"status":"running","socket":%q}`, socket), nil
+				case "inspect":
+					return []byte(`{"id":"owned","name":"demo"}`), nil
+				}
+				return nil, nil
+			}}
+			cfg := configuration{binary: "sbx", appName: "tc-tests", workspace: "/work"}
+			if err := p.create(t.Context(), cfg, options{kits: []string{"./local"}}, "demo", 12345); err != nil {
+				t.Fatal(err)
+			}
+			if (p.ownedSDK != nil) != tc.adopt || (p.portsSDK != nil) != tc.adopt {
+				t.Fatal("unexpected SDK ownership")
+			}
+			if err := p.cleanupResources(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			expected := "create run daemon inspect"
+			if !tc.adopt {
+				expected += " rm"
+			}
+			if deleted.Load() != tc.adopt || strings.Join(calls, " ") != expected {
+				t.Fatalf("calls %v, SDK deletion %v", calls, deleted.Load())
+			}
+		})
+	}
+}

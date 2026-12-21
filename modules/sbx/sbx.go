@@ -36,7 +36,7 @@ type Provider struct {
 	err          error
 	run          commandRunner
 	portsSDK     sdkPortReader
-	deleteSDK    func(context.Context) error
+	ownedSDK     *ownedSandbox
 	name         string
 	proxy        proxyServer
 	proxyFactory func(context.Context, sandboxRuntime) (proxyServer, error)
@@ -179,8 +179,13 @@ func (p *Provider) createCLI(ctx context.Context, cfg configuration, opts option
 
 	// Ending create's CLI session may arm auto-stop. Promote the owned sandbox
 	// to detached mode before exposing its endpoint.
-	_, err = run(ctx, "run", "--detach", "--name", name)
-	return err
+	if _, err = run(ctx, "run", "--detach", "--name", name); err != nil {
+		return err
+	}
+	if cfg.binary == "sbx" {
+		p.adoptCLI(ctx, cfg, name)
+	}
+	return nil
 }
 
 func (p *Provider) cleanupAfterFailure() error {
@@ -232,8 +237,8 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 	}
 	if p.name != "" {
 		var err error
-		if p.deleteSDK != nil {
-			err = p.deleteSDK(ctx)
+		if p.ownedSDK != nil {
+			err = p.ownedSDK.delete(ctx)
 		} else {
 			_, err = p.run(ctx, "rm", "--force", p.name)
 			if err != nil && isMissingSandbox(err, p.name) {
@@ -244,7 +249,7 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("remove owned sbx sandbox %q: %w", p.name, err))
 		} else {
 			p.name = ""
-			p.deleteSDK = nil
+			p.ownedSDK = nil
 			p.portsSDK = nil
 			p.proxy = nil
 		}

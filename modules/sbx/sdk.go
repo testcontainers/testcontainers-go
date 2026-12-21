@@ -65,15 +65,7 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 	if err != nil {
 		return fmt.Errorf("create local sandbox %q: %w", name, err)
 	}
-	// Publishing ports changes the revision. Delete by immutable ID without
-	// using the handle's stale If-Match header.
-	p.mu.Lock()
-	p.name = name
-	if features.Actions["port.list"].Served {
-		p.portsSDK = sdkPorts(box)
-	}
-	p.deleteSDK = func(ctx context.Context) error { return client.Sandboxes.Delete(ctx, box.ID()) }
-	p.mu.Unlock()
+	p.trackSandbox(client, box, name, features)
 
 	// CreatePort only accepts the sandbox port. Docker's unauthenticated
 	// endpoint must be bound explicitly to the selected IPv4 loopback port.
@@ -120,4 +112,57 @@ func sdkPorts(box *sandbox.Sandbox) sdkPortReader {
 		}
 		return ports, true, nil
 	}
+}
+
+type ownedSandbox struct {
+	client *sandbox.Client
+	box    *sandbox.Sandbox
+}
+
+// Publishing ports changes the revision. Delete by immutable ID without
+// using the handle's stale If-Match header.
+func (s *ownedSandbox) delete(ctx context.Context) error {
+	return s.client.Sandboxes.Delete(ctx, s.box.ID())
+}
+
+func (p *Provider) trackSandbox(client *sandbox.Client, box *sandbox.Sandbox, name string, features sandbox.Features) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.name = name
+	p.ownedSDK = &ownedSandbox{client: client, box: box}
+	if features.Actions["port.list"].Served {
+		p.portsSDK = sdkPorts(box)
+	}
+}
+
+// adoptCLI runs only after successful creation and detached promotion. The
+// CLI may have started a daemon that was unavailable before creation. Keep
+// CLI ownership unless both interfaces agree on the generated name and ID.
+func (p *Provider) adoptCLI(ctx context.Context, cfg configuration, name string) {
+	ctx, cancel := boundedContext(ctx, portCommandTimeout)
+	defer cancel()
+	client, err := p.localClient(ctx, cfg.appName)
+	if err != nil {
+		return
+	}
+	features, err := client.Features.Get(ctx)
+	if err != nil || !features.Actions["sandbox.get"].Served || !features.Actions["sandbox.delete"].Served {
+		return
+	}
+	data, err := p.run(ctx, "inspect", name, "--format", "json")
+	if err != nil {
+		return
+	}
+	var info struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(data, &info) != nil || info.Name != name || info.ID == "" {
+		return
+	}
+	box, err := client.Sandboxes.Get(ctx, info.ID)
+	if err != nil || box.ID() != info.ID || box.DisplayName() != name {
+		return
+	}
+	p.trackSandbox(client, box, name, features)
 }
