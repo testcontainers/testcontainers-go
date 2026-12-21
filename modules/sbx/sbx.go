@@ -36,6 +36,7 @@ type Provider struct {
 	config       testcontainers.RuntimeConfig
 	err          error
 	run          commandRunner
+	deleteSDK    func(context.Context) error
 	name         string
 	proxy        proxyServer
 	proxyFactory func(context.Context, sandboxRuntime) (proxyServer, error)
@@ -111,39 +112,7 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 		err = errors.Join(fmt.Errorf("choose sbx Docker API host port: %w", portErr), p.cleanupAfterFailure())
 		return
 	}
-	p.mu.Lock()
-	// Reserve the generated name before invoking create. A timeout can leave
-	// a sandbox behind even when the CLI returns an error.
-	p.name = name
-	p.mu.Unlock()
-
-	// create rejects existing names, unlike run, and exits after creating a
-	// running sandbox. Its stdout is intentionally ignored.
-	args := []string{"create", "--name", name, "--kit", dockerTCPKit}
-	for _, kit := range opts.kits {
-		args = append(args, "--kit", kit)
-	}
-	for _, key := range slices.Sorted(maps.Keys(opts.kitArgs)) {
-		args = append(args, "--kit-arg", key+"="+opts.kitArgs[key])
-	}
-	args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:2375/tcp", hostPort), baseImage, cfg.workspace)
-	_, err = run(ctx, args...)
-	if err != nil {
-		if isCreateCollision(err, name) {
-			// create checks for an existing name before issuing its create call.
-			// That sandbox is not ours, even with an unlikely UUID collision.
-			p.mu.Lock()
-			p.name = ""
-			p.mu.Unlock()
-		}
-		err = errors.Join(err, p.cleanupAfterFailure())
-		return
-	}
-
-	// Ending create's CLI session may arm auto-stop. Promote the owned sandbox
-	// to detached mode before exposing its endpoint.
-	_, err = run(ctx, "run", "--detach", "--name", name)
-	if err != nil {
+	if err = p.create(ctx, cfg, opts, name, hostPort); err != nil {
 		err = errors.Join(err, p.cleanupAfterFailure())
 		return
 	}
@@ -173,6 +142,42 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 		Name: "sbx", DockerHost: proxy.Host(), DockerSocketPath: "/var/run/docker.sock",
 		PublishedHost: "127.0.0.1", DefaultBridgeNetwork: "bridge",
 	}
+}
+
+func (p *Provider) createCLI(ctx context.Context, cfg configuration, opts options, name string, hostPort int) error {
+	run := p.run
+	p.mu.Lock()
+	// Reserve the generated name before invoking create. A timeout can leave
+	// a sandbox behind even when the CLI returns an error.
+	p.name = name
+	p.mu.Unlock()
+
+	// create rejects existing names, unlike run, and exits after creating a
+	// running sandbox. Its stdout is intentionally ignored.
+	args := []string{"create", "--name", name, "--kit", dockerTCPKit}
+	for _, kit := range opts.kits {
+		args = append(args, "--kit", kit)
+	}
+	for _, key := range slices.Sorted(maps.Keys(opts.kitArgs)) {
+		args = append(args, "--kit-arg", key+"="+opts.kitArgs[key])
+	}
+	args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:2375/tcp", hostPort), baseImage, cfg.workspace)
+	_, err := run(ctx, args...)
+	if err != nil {
+		if isCreateCollision(err, name) {
+			// create checks for an existing name before issuing its create call.
+			// That sandbox is not ours, even with an unlikely UUID collision.
+			p.mu.Lock()
+			p.name = ""
+			p.mu.Unlock()
+		}
+		return err
+	}
+
+	// Ending create's CLI session may arm auto-stop. Promote the owned sandbox
+	// to detached mode before exposing its endpoint.
+	_, err = run(ctx, "run", "--detach", "--name", name)
+	return err
 }
 
 func (p *Provider) cleanupAfterFailure() error {
@@ -223,10 +228,20 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 		}
 	}
 	if p.name != "" {
-		if _, err := p.run(ctx, "rm", "--force", p.name); err != nil && !isMissingSandbox(err, p.name) {
+		var err error
+		if p.deleteSDK != nil {
+			err = p.deleteSDK(ctx)
+		} else {
+			_, err = p.run(ctx, "rm", "--force", p.name)
+			if err != nil && isMissingSandbox(err, p.name) {
+				err = nil
+			}
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("remove owned sbx sandbox %q: %w", p.name, err))
 		} else {
 			p.name = ""
+			p.deleteSDK = nil
 			p.proxy = nil
 		}
 	}

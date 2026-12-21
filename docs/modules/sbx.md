@@ -30,7 +30,11 @@ TESTCONTAINERS_PROVIDER=sbx go test ./...
 
 You can instead set `provider=sbx` in `~/.testcontainers.properties`. The environment variable takes precedence over the properties file. Select sbx for the test process before any Testcontainers operation.
 
-The module creates the sandbox with `--kit sbx/docker-tcp:latest` and base image `sbx/shell:1.0.0`. The `sbx` CLI pulls and loads the published Docker TCP kit. After creation, the module runs `sbx run --detach --name <name>` to keep its owned sandbox running until explicit cleanup, then discovers the Docker endpoint.
+The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandboxes Go SDK to create a sandbox on a running local daemon that supports host workspace mounts. The provider requests `sbx/shell:1.0.0` and `sbx/docker-tcp:latest`, mounts the workspace, and saves the sandbox ID for cleanup.
+
+Keep the `sbx` CLI installed. The provider uses it to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
+
+The provider uses the CLI for the entire lifecycle when you configure a custom executable, a named CLI namespace, additional kits, or kit arguments. It also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. The CLI path runs `sbx run --detach` after creation. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
 
 ## Module Reference
 
