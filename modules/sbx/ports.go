@@ -297,22 +297,30 @@ func (p portPublication) isTCP() bool { return p.Protocol == "tcp" || p.Protocol
 func (r sandboxRuntime) listPublished(ctx context.Context, tcpOnly bool) ([]portPublication, error) {
 	commandCtx, cancel := boundedContext(ctx, portCommandTimeout)
 	defer cancel()
+	var sdkErr error
 	if tcpOnly && r.portsSDK != nil {
-		ports, complete, err := r.portsSDK(commandCtx)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox %q: list TCP ports: %w", r.name, err)
-		}
-		if complete {
+		// Leave time for CLI verification if an SDK page stalls.
+		deadline, _ := commandCtx.Deadline()
+		readCtx, stop := context.WithTimeout(commandCtx, time.Until(deadline)/2)
+		ports, complete, err := r.portsSDK(readCtx)
+		stop()
+		if err == nil && complete {
 			return ports, nil
 		}
+		if err != nil {
+			sdkErr = fmt.Errorf("sandbox %q: list TCP ports: %w", r.name, err)
+		}
+	}
+	if err := commandCtx.Err(); err != nil {
+		return nil, errors.Join(sdkErr, err)
 	}
 	output, err := r.run(commandCtx, "ports", r.name, "--format", "json")
 	if err != nil {
-		return nil, fmt.Errorf("sandbox %q: list published ports: %w", r.name, err)
+		return nil, errors.Join(sdkErr, fmt.Errorf("sandbox %q: list published ports: %w", r.name, err))
 	}
 	var ports []portPublication
 	if err := json.Unmarshal(output, &ports); err != nil {
-		return nil, fmt.Errorf("sandbox %q: decode published ports %q: %w", r.name, string(output), err)
+		return nil, errors.Join(sdkErr, fmt.Errorf("sandbox %q: decode published ports %q: %w", r.name, string(output), err))
 	}
 	return ports, nil
 }

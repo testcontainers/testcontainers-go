@@ -186,7 +186,7 @@ func TestSDKPortDiscovery(t *testing.T) {
 		{"conflict on second page", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp4","host_ip":"127.0.0.1","host_port":12345}]}]}`, "conflicting", false},
 		{"missing host IP", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp","host_port":12345}]}]}`, "", true},
 		{"missing host port", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp","host_ip":"127.0.0.1"}]}]}`, "", true},
-		{"broken page", `invalid`, "list TCP ports", false},
+		{"broken page", `invalid`, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var pages atomic.Int32
@@ -424,5 +424,25 @@ func TestAmbiguousSDKCreation(t *testing.T) {
 	}
 	if err := p.cleanupResources(t.Context()); err != nil || deletes.Load() != 1 {
 		t.Fatalf("verified sandbox cleanup: %v", err)
+	}
+}
+
+func TestSDKPortReadFailure(t *testing.T) {
+	sdkErr := errors.New("SDK unavailable")
+	cliErr := errors.New("CLI unavailable")
+	calls := 0
+	runtime := sandboxRuntime{name: "demo", portsSDK: func(context.Context) ([]portPublication, bool, error) {
+		return nil, false, sdkErr
+	}, run: func(context.Context, ...string) ([]byte, error) {
+		calls++
+		return nil, cliErr
+	}}
+	if _, err := runtime.listPublished(t.Context(), true); !errors.Is(err, sdkErr) || !errors.Is(err, cliErr) {
+		t.Fatalf("missing verification errors: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runtime.listPublished(ctx, true); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("unexpected CLI fallback after cancellation: calls=%d err=%v", calls, err)
 	}
 }
