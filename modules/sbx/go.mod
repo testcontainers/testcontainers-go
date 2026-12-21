@@ -3,6 +3,7 @@ module github.com/testcontainers/testcontainers-go/modules/sbx
 go 1.27.0
 
 require (
+	github.com/distribution/reference v0.6.0
 	github.com/docker/sandbox-sdk/go v0.0.0-20261218185311-f9ea517be02f
 	github.com/testcontainers/testcontainers-go v0.45.0
 )
@@ -20,7 +21,6 @@ require (
 	github.com/containerd/log v0.1.0 // indirect
 	github.com/containerd/platforms v0.2.1 // indirect
 	github.com/cpuguy83/dockercfg v0.3.2 // indirect
-	github.com/distribution/reference v0.6.0 // indirect
 	github.com/docker/go-connections v0.8.2 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
 	github.com/ebitengine/purego v0.11.2 // indirect

@@ -5,21 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 
+	"github.com/distribution/reference"
 	sandbox "github.com/docker/sandbox-sdk/go"
 )
 
 func (p *Provider) create(ctx context.Context, cfg configuration, opts options, name string, hostPort int) error {
 	// The CLI resolves custom kit sources and shared kit arguments.
-	if cfg.binary != "sbx" || len(opts.kits) > 0 || len(opts.kitArgs) > 0 {
+	if cfg.binary != "sbx" || !opts.sdkKits() {
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
 	client, err := p.localClient(ctx, cfg.appName)
 	if err != nil {
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
-	return p.createLocal(ctx, client, cfg, name, hostPort)
+	return p.createLocal(ctx, client, cfg, opts, name, hostPort)
 }
 
 // The configured runner already supplies --app-name. Ask the CLI for the
@@ -45,7 +49,7 @@ func (p *Provider) localClient(ctx context.Context, appName string) (*sandbox.Cl
 	return sandbox.NewLocalClient(sandbox.WithLocalSocketPath(daemon.Socket))
 }
 
-func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg configuration, name string, hostPort int) error {
+func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg configuration, opts options, name string, hostPort int) error {
 	// The CLI can start a stopped daemon and work with older deployments.
 	// Only fall back before issuing any mutating request.
 	features, err := client.Features.Get(ctx)
@@ -54,14 +58,18 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 	}
 	action := features.Actions["sandbox.create"]
 	if err != nil || !action.Served || !slices.Contains(action.Inputs, "storage.host_path") {
-		return p.createCLI(ctx, cfg, options{}, name, hostPort)
+		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
-	box, err := client.Sandboxes.Create(ctx,
+	create := []sandbox.CreateOption{
 		sandbox.WithCreateDisplayName(name),
 		sandbox.WithSpecKit(baseImage),
 		sandbox.WithSpecKit(dockerTCPKit),
 		sandbox.WithSpecStorageMount(sandbox.StorageMount{Role: sandbox.StorageRoleWorkspace, HostPath: cfg.workspace}),
-	)
+	}
+	for _, kit := range opts.kits {
+		create = append(create, sandbox.WithSpecKit(kit))
+	}
+	box, err := client.Sandboxes.Create(ctx, create...)
 	if err != nil {
 		return fmt.Errorf("create local sandbox %q: %w", name, err)
 	}
@@ -165,4 +173,27 @@ func (p *Provider) adoptCLI(ctx context.Context, cfg configuration, name string)
 		return
 	}
 	p.trackSandbox(client, box, name, features)
+}
+
+// sdkKits preserves CLI source precedence. A relative name like org/tools
+// may refer to a local directory, even when it parses as an image name.
+func (o options) sdkKits() bool {
+	if len(o.kitArgs) > 0 {
+		return false
+	}
+	for _, ref := range o.kits {
+		image, explicit := strings.CutPrefix(ref, "oci://")
+		if !explicit {
+			if filepath.IsAbs(ref) || !strings.Contains(ref, "/") || strings.HasSuffix(ref, ".zip") || strings.Contains(ref, "://") {
+				return false
+			}
+			if _, err := os.Stat(ref); !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+		}
+		if _, err := reference.ParseNormalizedNamed(image); err != nil {
+			return false
+		}
+	}
+	return true
 }

@@ -23,6 +23,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 	for _, scenario := range []string{"success", "publish failure", "create failure", "delete retry", "legacy daemon"} {
 		t.Run(scenario, func(t *testing.T) {
 			var deletes atomic.Int32
+			opts := options{kits: []string{"example/tools:v1", "oci://docker.io/example/extra:latest"}}
 			client := testLocalClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
@@ -49,7 +50,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 					}
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil ||
 						body.Name != "demo" ||
-						len(body.Kits) != 2 || body.Kits[0].Ref != baseImage || body.Kits[1].Ref != dockerTCPKit ||
+						len(body.Kits) != 4 || body.Kits[2].Ref != opts.kits[0] || body.Kits[3].Ref != opts.kits[1] || body.Kits[0].Ref != baseImage || body.Kits[1].Ref != dockerTCPKit ||
 						len(body.Storage) != 1 || body.Storage[0].Role != "workspace" || body.Storage[0].Source.Path != "/work" {
 						t.Errorf("unexpected create request %+v: %v", body, err)
 					}
@@ -80,10 +81,10 @@ func TestLocalSDKLifecycle(t *testing.T) {
 				}
 				return nil, nil
 			}}
-			err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, "demo", 12345)
+			err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, opts, "demo", 12345)
 			switch scenario {
 			case "legacy daemon":
-				if err != nil || len(calls) != 2 || !strings.HasPrefix(calls[0], "create ") || calls[1] != "run --detach --name demo" {
+				if err != nil || len(calls) != 2 || !strings.Contains(calls[0], "--kit example/tools:v1 --kit oci://docker.io/example/extra:latest") || calls[1] != "run --detach --name demo" {
 					t.Fatalf("fallback calls %v: %v", calls, err)
 				}
 				return
@@ -326,5 +327,33 @@ func TestAdoptCLISandbox(t *testing.T) {
 				t.Fatalf("calls %v, SDK deletion %v", calls, deleted.Load())
 			}
 		})
+	}
+}
+
+func TestSDKKitSources(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.MkdirAll("example/local", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ref string
+		sdk bool
+	}{
+		{"example/tools:latest", true},
+		{"oci://example/local", true},
+		{"registry.example.com:5000/org/tools:v1", true},
+		{"example/local", false},
+		{"./relative", false},
+		{"org/tools.zip", false},
+		{"git+https://example.com/tools.git", false},
+		{"git+ssh://git@example.com/org/tools", false},
+	} {
+		opts := options{kits: []string{"example/tools:v2", tc.ref}}
+		if opts.sdkKits() != tc.sdk {
+			t.Errorf("unexpected kit selection for %q", tc.ref)
+		}
+	}
+	if (options{kits: []string{"example/tools"}, kitArgs: map[string]string{"tools.mode": "test"}}).sdkKits() {
+		t.Error("kit arguments require CLI resolution")
 	}
 }
