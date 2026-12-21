@@ -23,7 +23,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 	for _, scenario := range []string{"success", "publish failure", "create failure", "delete retry", "legacy daemon"} {
 		t.Run(scenario, func(t *testing.T) {
 			var deletes atomic.Int32
-			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			client := testLocalClient(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.Method + " " + r.URL.Path {
 				case "GET /v0/features":
@@ -31,7 +31,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 						fmt.Fprint(w, `{"etag":"v1","actions":{}}`)
 						return
 					}
-					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true},"sandbox.delete":{"served":true}}}`)
+					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true},"sandbox.delete":{"served":true},"port.list":{"served":true}}}`)
 				case "POST /v0/sandboxes":
 					if scenario == "create failure" {
 						http.Error(w, "invalid", 400)
@@ -71,26 +71,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
 					w.WriteHeader(404)
 				}
-			}))
-			server.Listener.Close()
-			// Keep the socket path below the macOS Unix socket length limit.
-			dir, err := os.MkdirTemp("/tmp", "tc-sbx-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer os.RemoveAll(dir)
-			socket := filepath.Join(dir, "d.sock")
-			listener, err := net.Listen("unix", socket)
-			if err != nil {
-				t.Fatal(err)
-			}
-			server.Listener = listener
-			server.Start()
-			defer server.Close()
-			client, err := sandbox.NewLocalClient(sandbox.WithLocalSocketPath(socket))
-			if err != nil {
-				t.Fatal(err)
-			}
+			})
 			var calls []string
 			p := Provider{run: func(_ context.Context, args ...string) ([]byte, error) {
 				calls = append(calls, strings.Join(args, " "))
@@ -99,7 +80,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 				}
 				return nil, nil
 			}}
-			err = p.createLocal(t.Context(), client, configuration{workspace: "/work"}, "demo", 12345)
+			err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, "demo", 12345)
 			switch scenario {
 			case "legacy daemon":
 				if err != nil || len(calls) != 2 || !strings.HasPrefix(calls[0], "create ") || calls[1] != "run --detach --name demo" {
@@ -123,6 +104,9 @@ func TestLocalSDKLifecycle(t *testing.T) {
 			if len(calls) != 1 || calls[0] != "ports demo --publish 127.0.0.1:12345:2375/tcp --format json" {
 				t.Fatalf("CLI calls %v", calls)
 			}
+			if p.portsSDK == nil {
+				t.Fatal("missing SDK port reader")
+			}
 			var expected int32 = 1
 			if scenario == "delete retry" {
 				if err := p.cleanupResources(t.Context()); err == nil || p.name != "demo" {
@@ -137,6 +121,115 @@ func TestLocalSDKLifecycle(t *testing.T) {
 			}
 			if deletes.Load() != expected {
 				t.Fatalf("delete requests %d", deletes.Load())
+			}
+		})
+	}
+}
+
+func testLocalClient(t *testing.T, handler http.HandlerFunc) *sandbox.Client {
+	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	server.Listener.Close()
+	// Keep the socket path below the macOS Unix socket length limit.
+	dir, err := os.MkdirTemp("/tmp", "tc-sbx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "d.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	client, err := sandbox.NewLocalClient(sandbox.WithLocalSocketPath(socket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+func TestSDKPortDiscovery(t *testing.T) {
+	const first = `{"ports":[{"number":2375,"bindings":[{"protocol":"tcp6","host_ip":"::1","host_port":12345},{"protocol":"tcp","host_ip":"127.0.0.1","host_port":12345}]}],"next_page_cursor":"next"}`
+	for _, tc := range []struct {
+		name, second, wantErr string
+		fallback              bool
+	}{
+		{"multi-binding", `{"ports":[]}`, "", false},
+		{"conflict on second page", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp4","host_ip":"127.0.0.1","host_port":12345}]}]}`, "conflicting", false},
+		{"missing host IP", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp","host_port":12345}]}]}`, "", true},
+		{"missing host port", `{"ports":[{"number":80,"bindings":[{"protocol":"tcp","host_ip":"127.0.0.1"}]}]}`, "", true},
+		{"broken page", `invalid`, "list TCP ports", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pages atomic.Int32
+			client := testLocalClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v0/features":
+					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.get":{"served":true},"port.list":{"served":true}}}`)
+				case "/v0/sandboxes/owned":
+					fmt.Fprint(w, `{"id":"owned","status":"running","etag":"e1"}`)
+				case "/v0/sandboxes/owned/ports":
+					pages.Add(1)
+					if r.URL.Query().Get("page_cursor") == "next" {
+						fmt.Fprint(w, tc.second)
+					} else {
+						fmt.Fprint(w, first)
+					}
+				default:
+					t.Errorf("unexpected request %s", r.URL)
+					w.WriteHeader(404)
+				}
+			})
+			box, err := client.Sandboxes.Get(t.Context(), "owned")
+			if err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			runtime := sandboxRuntime{name: "demo", portsSDK: sdkPorts(box), run: func(_ context.Context, args ...string) ([]byte, error) {
+				called = true
+				if strings.Join(args, " ") != "ports demo --format json" {
+					t.Fatalf("unexpected CLI arguments %v", args)
+				}
+				return []byte(`[{"host_ip":"127.0.0.1","host_port":12345,"sandbox_port":2375,"protocol":"tcp4"}]`), nil
+			}}
+			endpoint, err := runtime.discoverDockerURL(t.Context(), 12345)
+			if called != tc.fallback || pages.Load() != 2 {
+				t.Fatalf("CLI used %v, SDK pages %d, error %v", called, pages.Load(), err)
+			}
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected %q, got %v", tc.wantErr, err)
+				}
+			} else if err != nil || endpoint.Host != "127.0.0.1:12345" {
+				t.Fatalf("endpoint %v, error %v", endpoint, err)
+			}
+		})
+	}
+}
+
+func TestVerifyUnpublishByProtocol(t *testing.T) {
+	for _, protocol := range []string{"tcp4", "udp4"} {
+		t.Run(protocol, func(t *testing.T) {
+			want := portPublication{HostIP: "127.0.0.1", HostPort: 8080, SandboxPort: 8080, Protocol: protocol}
+			var calls []string
+			m := portManager{runtime: sandboxRuntime{name: "demo", portsSDK: func(context.Context) ([]portPublication, bool, error) {
+				calls = append(calls, "sdk")
+				return []portPublication{want}, true, nil
+			}, run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, args[2])
+				return []byte("[]"), nil
+			}}}
+			err := m.unpublish(t.Context(), want)
+			if protocol == "tcp4" {
+				if err == nil || !strings.Contains(err.Error(), "remains published") || strings.Join(calls, " ") != "--unpublish sdk" {
+					t.Fatalf("TCP calls %v, error %v", calls, err)
+				}
+			} else if err != nil || strings.Join(calls, " ") != "--unpublish --format" {
+				t.Fatalf("UDP calls %v, error %v", calls, err)
 			}
 		})
 	}
