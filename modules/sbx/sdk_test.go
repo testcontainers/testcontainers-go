@@ -34,7 +34,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 					fmt.Fprint(w, `{"etag":"v1","actions":{"sandbox.create":{"served":true,"inputs":["storage.host_path"]},"sandbox.get":{"served":true},"sandbox.delete":{"served":true},"port.list":{"served":true}}}`)
 				case "POST /v0/sandboxes":
 					if scenario == "create failure" {
-						http.Error(w, "invalid", 400)
+						http.Error(w, "invalid", http.StatusBadRequest)
 						return
 					}
 					var body struct {
@@ -69,7 +69,7 @@ func TestLocalSDKLifecycle(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
-					w.WriteHeader(404)
+					w.WriteHeader(http.StatusNotFound)
 				}
 			})
 			var calls []string
@@ -181,7 +181,7 @@ func TestSDKPortDiscovery(t *testing.T) {
 					}
 				default:
 					t.Errorf("unexpected request %s", r.URL)
-					w.WriteHeader(404)
+					w.WriteHeader(http.StatusNotFound)
 				}
 			})
 			box, err := client.Sandboxes.Get(t.Context(), "owned")

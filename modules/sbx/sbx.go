@@ -156,7 +156,8 @@ func (p *Provider) createCLI(ctx context.Context, cfg configuration, opts option
 
 	// create rejects existing names, unlike run, and exits after creating a
 	// running sandbox. Its stdout is intentionally ignored.
-	args := []string{"create", "--name", name, "--kit", dockerTCPKit}
+	args := make([]string, 0, 9+2*len(opts.kits)+2*len(opts.kitArgs))
+	args = append(args, "create", "--name", name, "--kit", dockerTCPKit)
 	for _, kit := range opts.kits {
 		args = append(args, "--kit", kit)
 	}
