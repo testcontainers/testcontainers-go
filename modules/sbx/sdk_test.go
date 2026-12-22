@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -141,6 +142,72 @@ func TestLocalSDKLifecycle(t *testing.T) {
 			}
 			if deletes.Load() != expected {
 				t.Fatalf("delete requests %d", deletes.Load())
+			}
+		})
+	}
+}
+
+func TestSDKFeatureDiscoveryFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{name: "connection failure"},
+		{name: "non-2xx response", status: http.StatusNotFound, body: `{}`},
+		{name: "malformed response", status: http.StatusOK, body: `{`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var featureRequests atomic.Int32
+			socket := testDaemonSocket(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v0/features" {
+					t.Errorf("unexpected SDK request %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				featureRequests.Add(1)
+				if tc.status == 0 {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Errorf("drop feature discovery connection: %v", err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
+			client, err := sandbox.NewLocalClient(sandbox.WithLocalSocketPath(socket),
+				sandbox.WithClientRetryPolicy(sandbox.RetryPolicy{MaxAttempts: 1}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			p := Provider{run: func(_ context.Context, args ...string) ([]byte, error) {
+				calls = append(calls, strings.Join(args, " "))
+				return nil, nil
+			}}
+			if err := p.createLocal(t.Context(), client, configuration{workspace: "/work"}, options{}, "demo", 12345); err != nil {
+				t.Fatal(err)
+			}
+			if featureRequests.Load() == 0 {
+				t.Fatal("expected an SDK feature discovery request")
+			}
+			if p.name != "demo" || p.ownedSDK != nil {
+				t.Fatalf("expected CLI ownership of demo, got name %q and SDK ownership %t", p.name, p.ownedSDK != nil)
+			}
+			if err := p.cleanupResources(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{
+				"create --name demo --kit " + dockerTCPKit + " --publish 127.0.0.1:12345:2375/tcp " + baseImage + " /work",
+				"run --detach --name demo",
+				"rm --force demo",
+			}
+			if !slices.Equal(calls, want) {
+				t.Fatalf("CLI calls %q, want %q", calls, want)
 			}
 		})
 	}
