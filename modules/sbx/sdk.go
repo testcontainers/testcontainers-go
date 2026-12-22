@@ -64,17 +64,22 @@ func (p *Provider) createLocal(ctx context.Context, client *sandbox.Client, cfg 
 		return p.createCLI(ctx, cfg, opts, name, hostPort)
 	}
 	token := rand.Text()
-	create := []sandbox.CreateOption{
+	specOptions := []sandbox.SpecOption{
 		sandbox.WithSpecLabels(map[string]string{ownershipLabel: token}),
-		sandbox.WithCreateDisplayName(name),
 		sandbox.WithSpecKit(baseImage),
 		sandbox.WithSpecKit(dockerTCPKit),
 		sandbox.WithSpecStorageMount(sandbox.StorageMount{Role: sandbox.StorageRoleWorkspace, HostPath: cfg.workspace}),
 	}
 	for _, kit := range opts.kits {
-		create = append(create, sandbox.WithSpecKit(kit))
+		specOptions = append(specOptions, sandbox.WithSpecKit(kit))
 	}
-	op, err := client.Sandboxes.BeginCreate(ctx, create...)
+	// Resolve default secrets before the create request, so a failed preview
+	// or secret lookup cannot trigger ownership reconciliation.
+	spec, err := client.Sandboxes.BindDefaultSecrets(ctx, sandbox.NewSpec(specOptions...))
+	if err != nil {
+		return fmt.Errorf("create local sandbox %q: %w", name, err)
+	}
+	op, err := client.Sandboxes.BeginCreate(ctx, sandbox.WithCreateDisplayName(name), spec)
 	if err != nil {
 		// A transport failure or undecodable response may hide an accepted
 		// request. Reconcile by label during cleanup, never by name alone.
