@@ -23,8 +23,11 @@ import (
 // defaultRegistryFn is variable overwritten in tests to check for behaviour with different default values.
 var defaultRegistryFn = defaultRegistry
 
-// getRegistryCredentials is a variable overwritten in tests to mock the dockercfg.GetRegistryCredentials function.
-var getRegistryCredentials = dockercfg.GetRegistryCredentials
+// getRegistryCredentials resolves credentials from the already loaded Docker config.
+// Tests may replace this hook.
+var getRegistryCredentials = func(cfg *dockercfg.Config, hostname string) (string, string, error) {
+	return cfg.GetRegistryCredentials(hostname)
+}
 
 // DockerImageAuth returns the auth config for the given Docker image, extracting first its Docker registry.
 // Finally, it will use the credential helpers to extract the information from the docker config file
@@ -125,8 +128,8 @@ var creds = &credentialsCache{entries: map[string]credentials{}}
 
 // AuthConfig updates the details in authConfig for the given hostname
 // as determined by the details in configKey.
-func (c *credentialsCache) AuthConfig(hostname, configKey string, authConfig *registry.AuthConfig) error {
-	u, p, err := creds.get(hostname, configKey)
+func (c *credentialsCache) AuthConfig(cfg *dockercfg.Config, hostname, configKey string, authConfig *registry.AuthConfig) error {
+	u, p, err := creds.get(cfg, hostname, configKey)
 	if err != nil {
 		return err
 	}
@@ -134,7 +137,11 @@ func (c *credentialsCache) AuthConfig(hostname, configKey string, authConfig *re
 	if u != "" {
 		authConfig.Username = u
 		authConfig.Password = p
+		authConfig.IdentityToken = ""
 	} else {
+		// Helper/store identity-token or empty results must not keep stale inline username/password.
+		authConfig.Username = ""
+		authConfig.Password = ""
 		authConfig.IdentityToken = p
 	}
 
@@ -144,7 +151,7 @@ func (c *credentialsCache) AuthConfig(hostname, configKey string, authConfig *re
 // get returns the username and password for the given hostname
 // as determined by the details in configPath.
 // If the username is empty, the password is an identity token.
-func (c *credentialsCache) get(hostname, configKey string) (string, string, error) {
+func (c *credentialsCache) get(cfg *dockercfg.Config, hostname, configKey string) (string, string, error) {
 	key := configKey + ":" + hostname
 	c.mtx.RLock()
 	entry, ok := c.entries[key]
@@ -155,7 +162,7 @@ func (c *credentialsCache) get(hostname, configKey string) (string, string, erro
 	}
 
 	// No entry found, request and cache.
-	user, password, err := getRegistryCredentials(hostname)
+	user, password, err := getRegistryCredentials(cfg, hostname)
 	if err != nil {
 		return "", "", fmt.Errorf("getting credentials for %s: %w", hostname, err)
 	}
@@ -195,7 +202,14 @@ func getDockerAuthConfigs() (map[string]registry.AuthConfig, error) {
 		return nil, err
 	}
 
-	size := len(cfg.AuthConfigs) + len(cfg.CredentialHelpers)
+	helperOnly := 0
+	for k := range cfg.CredentialHelpers {
+		if _, exists := cfg.AuthConfigs[k]; !exists {
+			helperOnly++
+		}
+	}
+
+	size := len(cfg.AuthConfigs) + helperOnly
 	cfgs := make(map[string]registry.AuthConfig, size)
 	results := make(chan authConfigResult, size)
 	var wg sync.WaitGroup
@@ -213,13 +227,33 @@ func getDockerAuthConfigs() (map[string]registry.AuthConfig, error) {
 				Username:      v.Username,
 			}
 
+			_, helperConfigured := cfg.CredentialHelpers[k]
 			switch {
-			case ac.Username == "" && ac.Password == "":
-				// Look up credentials from the credential store.
-				if err := creds.AuthConfig(k, key, &ac); err != nil {
+			case helperConfigured:
+				// Per-host credHelpers win over any inline auths form for this key.
+				if err := creds.AuthConfig(cfg, k, key, &ac); err != nil {
 					results <- authConfigResult{err: err}
 					return
 				}
+				rewriteAuthAfterLookup(&ac)
+			case ac.Username == "" && ac.Password == "" && ac.IdentityToken == "" && ac.Auth != "" && !helperConfigured && cfg.CredentialsStore == "":
+				// Docker CLI stores credentials only as base64(username:password).
+				username, password, err := dockercfg.DecodeBase64Auth(dockercfg.AuthConfig{Auth: ac.Auth})
+				if err != nil {
+					results <- authConfigResult{err: err}
+					return
+				}
+				ac.Username = username
+				ac.Password = password
+			case ac.Username == "" && ac.Password == "":
+				// Look up credentials from the credential store.
+				if err := creds.AuthConfig(cfg, k, key, &ac); err != nil {
+					results <- authConfigResult{err: err}
+					return
+				}
+				// authconfig.Encode serializes the whole AuthConfig, so a stale
+				// inline auth must not survive a helper or store lookup.
+				rewriteAuthAfterLookup(&ac)
 			case ac.Auth == "":
 				// Create auth from the username and password encoding.
 				ac.Auth = base64.StdEncoding.EncodeToString([]byte(ac.Username + ":" + ac.Password))
@@ -231,15 +265,22 @@ func getDockerAuthConfigs() (map[string]registry.AuthConfig, error) {
 
 	// In the case where the auth field in the .docker/conf.json is empty, and the user has
 	// credential helpers registered the auth comes from there.
+	// Hosts already present in auths are resolved above so the helper result cannot
+	// race with a stale inline auth value for the same key.
 	for k := range cfg.CredentialHelpers {
+		if _, exists := cfg.AuthConfigs[k]; exists {
+			continue
+		}
+
 		go func(k string) {
 			defer wg.Done()
 
 			var ac registry.AuthConfig
-			if err := creds.AuthConfig(k, key, &ac); err != nil {
+			if err := creds.AuthConfig(cfg, k, key, &ac); err != nil {
 				results <- authConfigResult{err: err}
 				return
 			}
+			rewriteAuthAfterLookup(&ac)
 
 			results <- authConfigResult{key: k, cfg: ac}
 		}(k)
@@ -265,6 +306,19 @@ func getDockerAuthConfigs() (map[string]registry.AuthConfig, error) {
 	}
 
 	return cfgs, nil
+}
+
+// rewriteAuthAfterLookup keeps Auth aligned with credentials resolved from a
+// helper or store. Username/password results replace any stale identity token.
+// Identity-token responses drop any previous inline auth.
+func rewriteAuthAfterLookup(ac *registry.AuthConfig) {
+	if ac.Username != "" {
+		ac.IdentityToken = ""
+		ac.Auth = base64.StdEncoding.EncodeToString([]byte(ac.Username + ":" + ac.Password))
+		return
+	}
+	// Empty username means identity-token or empty helper/store result; drop stale Auth.
+	ac.Auth = ""
 }
 
 // getDockerConfig returns the docker config file. It will internally check, in this particular order:
