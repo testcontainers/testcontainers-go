@@ -32,6 +32,11 @@ You can instead set `provider=sbx` in `~/.testcontainers.properties`. The enviro
 
 The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandboxes Go SDK to create a sandbox on a running local daemon that supports host workspace mounts. The provider requests `sbx/shell:1.0.0` and `sbx/docker-tcp:latest`, mounts the workspace, and saves the sandbox ID for cleanup.
 
+!!! warning "Stored credentials and kits"
+    On a compatible daemon, the SDK can automatically bind a stored default sbx secret when a kit declares a matching service and accepts the secret type, even if the credential declaration is optional. This can include a GitHub token or an OAuth refresh token, depending on the service. Review the kits and their dependencies before running tests, and use only kits you trust with that access.
+
+    The provider has no per-run credential override. Use `sbx secret ls` to inspect stored secrets and `sbx secret set` to change a default. Changing a default can also affect other sandboxes that use the same secret store. To avoid a binding, omit the optional kit that requests it or run tests under a separate OS user or VM with a credential store that lacks the matching secret.
+
 Keep the `sbx` CLI installed. When the daemon supports listing ports, the provider reads TCP bindings through the SDK to verify the Docker endpoint and track container ports. It uses the CLI for incomplete binding data or checks that include UDP. The provider also uses the CLI to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
 
 A custom executable keeps the entire lifecycle on the CLI. The SDK accepts additional OCI kits, including references with the `oci://` prefix. Local paths, Git sources, and `WithKitArgs` select CLI creation. Existing relative paths take precedence over bare image references. The provider also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. After `sbx run --detach`, the provider compares the sandbox ID and name from `sbx inspect` with the SDK response. When both match on a compatible daemon, the SDK handles port discovery and cleanup. Otherwise the provider continues using the CLI. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
@@ -197,6 +202,8 @@ func TestMain(m *testing.M) {
 ```
 
 `Cleanup` removes the sandbox owned by this process and is safe to call when it was never started. If removal fails, it returns an error and can be retried; report that error so the run does not appear successful. Process termination before `TestMain` reaches cleanup can leave a sandbox behind.
+
+If the SDK loses the create response or cannot decode it, the daemon may still have accepted the request. Cleanup looks up the sandbox by its generated name and verifies the provider's ownership label before deleting it. A lookup can fail while creation is still in progress. If you see `resolve uncertain sandbox creation`, retry `Cleanup` in the same process with a fresh, bounded context before exiting. Retries can keep returning errors indefinitely if the name remains absent or ownership cannot be verified.
 
 ## Runtime behavior
 
