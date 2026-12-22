@@ -39,7 +39,9 @@ The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandbox
 
 Keep the `sbx` CLI installed. When the daemon supports listing ports, the provider reads TCP bindings through the SDK to verify the Docker endpoint and track container ports. It uses the CLI for incomplete binding data or checks that include UDP. The provider also uses the CLI to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
 
-A custom executable keeps the entire lifecycle on the CLI. The SDK accepts additional OCI kits, including references with the `oci://` prefix. Local paths, Git sources, and `WithKitArgs` select CLI creation. Existing relative paths take precedence over bare image references. The provider also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. After `sbx run --detach`, the provider compares the sandbox ID and name from `sbx inspect` with the SDK response. When both match on a compatible daemon, the SDK handles port discovery and cleanup. Otherwise the provider continues using the CLI. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
+A custom executable keeps the entire lifecycle on the CLI. Local paths, `.zip` kits, Git sources, and `WithKitArgs` select CLI creation. An unprefixed reference with no `/` also uses the CLI, even if the path does not exist. For unprefixed references containing `/`, an existing local path takes precedence over an OCI image. Prefix a valid OCI image reference with `oci://` to skip local path checks and allow the SDK to use an image name with no `/`.
+
+The provider also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. After `sbx run --detach`, the provider compares the sandbox ID and name from `sbx inspect` with the SDK response. When both match on a compatible daemon, the SDK handles port discovery and cleanup. Otherwise the provider continues using the CLI. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
 
 ## Module Reference
 
@@ -171,7 +173,7 @@ docker buildx create --driver docker-container --use
 
 ## Cleanup in TestMain
 
-Call `sbx.Cleanup` after `m.Run()` with a fresh, bounded context, then exit with the test result. A named import of `sbx` for `Cleanup` also registers the provider, so a blank import is unnecessary in the same test binary.
+Call `sbx.Cleanup` after `m.Run()` and retry once after a short pause if cleanup fails. Use a fresh, bounded context for each attempt. If both attempts fail, report the final error and exit with a nonzero code, preserving any existing test failure code. A named import of `sbx` for `Cleanup` also registers the provider, so a blank import is unnecessary in the same test binary.
 
 ```go
 package mypackage_test
@@ -189,21 +191,31 @@ import (
 func TestMain(m *testing.M) {
     code := m.Run()
 
-    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-    if err := sbx.Cleanup(ctx); err != nil {
-        fmt.Fprintf(os.Stderr, "sbx cleanup: %v\n", err)
+    var cleanupErr error
+    for attempt := range 2 {
+        if attempt > 0 {
+            time.Sleep(time.Second)
+        }
+        ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+        cleanupErr = sbx.Cleanup(ctx)
+        cancel()
+        if cleanupErr == nil {
+            break
+        }
+    }
+    if cleanupErr != nil {
+        fmt.Fprintf(os.Stderr, "sbx cleanup: %v\n", cleanupErr)
         if code == 0 {
             code = 1
         }
     }
-    cancel()
     os.Exit(code)
 }
 ```
 
 `Cleanup` removes the sandbox owned by this process and is safe to call when it was never started. If removal fails, it returns an error and can be retried; report that error so the run does not appear successful. Process termination before `TestMain` reaches cleanup can leave a sandbox behind.
 
-If the SDK loses the create response or cannot decode it, the daemon may still have accepted the request. Cleanup looks up the sandbox by its generated name and verifies the provider's ownership label before deleting it. A lookup can fail while creation is still in progress. If you see `resolve uncertain sandbox creation`, retry `Cleanup` in the same process with a fresh, bounded context before exiting. Retries can keep returning errors indefinitely if the name remains absent or ownership cannot be verified.
+If the SDK loses the create response or cannot decode it, the daemon may still have accepted the request. Cleanup looks up the sandbox by its generated name and verifies the provider's ownership label before deleting it. A lookup can fail while creation is still in progress and return `resolve uncertain sandbox creation`. The example retries before exiting. Retries can keep returning errors indefinitely if the name remains absent or ownership cannot be verified.
 
 ## Runtime behavior
 
