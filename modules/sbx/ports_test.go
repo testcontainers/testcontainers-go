@@ -1400,3 +1400,54 @@ func waitPortTestError(t *testing.T, ctx context.Context, result <-chan error, o
 		return ctx.Err()
 	}
 }
+
+func TestOrphanTCPProtocolAliases(t *testing.T) {
+	for _, proto := range []string{"tcp", "tcp4"} {
+		t.Run(proto, func(t *testing.T) {
+			f := newFakeSandbox(t)
+			desired := portPublication{HostIP: "127.0.0.1", HostPort: 39209, SandboxPort: 39209, Protocol: proto}
+			observed := desired
+			observed.Protocol = "tcp4"
+			if proto == "tcp4" {
+				observed.Protocol = "tcp"
+			}
+			f.ports[desired.spec()] = desired
+			m := &portManager{runtime: f.runtime(t)}
+			m.runtime.portsSDK = func(context.Context) ([]portPublication, bool, error) {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				if _, present := f.ports[desired.spec()]; present {
+					return []portPublication{observed}, true, nil
+				}
+				return nil, true, nil
+			}
+			m.retainOrphans(&containerLease{token: "lost-create", ports: []leasedPort{{desired: desired, live: true, exact: true}}})
+			if err := m.reconcileOrphans(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if _, present := f.ports[desired.spec()]; present || len(m.orphans) != 0 {
+				t.Fatal("orphan was not removed")
+			}
+		})
+	}
+}
+
+func TestPublicationAliasesRequireExactIPv4LoopbackTuple(t *testing.T) {
+	want := portPublication{HostIP: "127.0.0.1", HostPort: 8000, SandboxPort: 9000, Protocol: "tcp4"}
+	for _, other := range []portPublication{
+		{HostIP: "127.0.0.1", HostPort: 8000, SandboxPort: 9000, Protocol: "udp4"},
+		{HostIP: "127.0.0.1", HostPort: 8001, SandboxPort: 9000, Protocol: "tcp"},
+		{HostIP: "127.0.0.1", HostPort: 8000, SandboxPort: 9001, Protocol: "tcp"},
+		{HostIP: "0.0.0.0", HostPort: 8000, SandboxPort: 9000, Protocol: "tcp"},
+	} {
+		if containsPublication([]portPublication{other}, want) {
+			t.Errorf("matched unrelated binding %v", other)
+		}
+	}
+	want.HostIP = "0.0.0.0"
+	other := want
+	other.Protocol = "tcp"
+	if containsPublication([]portPublication{other}, want) {
+		t.Error("normalized a wildcard binding")
+	}
+}

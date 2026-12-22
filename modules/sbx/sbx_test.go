@@ -159,7 +159,7 @@ func TestDiscoverDockerURLOwnedEndpoint(t *testing.T) {
 				}
 				return []byte(tc.output), tc.runErr
 			}
-			endpoint, err := discoverDockerURL(context.Background(), run, "owned", tc.port)
+			endpoint, err := (sandboxRuntime{name: "owned", run: run}).discoverDockerURL(context.Background(), tc.port)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
@@ -610,7 +610,7 @@ func TestDiscoverDockerURLSelectsLoopbackEndpoint(t *testing.T) {
 	run := func(context.Context, ...string) ([]byte, error) {
 		return []byte(`[{"host_ip":"127.0.0.1","host_port":43219,"sandbox_port":2375,"protocol":"tcp"}]`), nil
 	}
-	u, err := discoverDockerURL(context.Background(), run, "owned", 43219)
+	u, err := (sandboxRuntime{name: "owned", run: run}).discoverDockerURL(context.Background(), 43219)
 	if err != nil {
 		t.Fatal(err)
 	}

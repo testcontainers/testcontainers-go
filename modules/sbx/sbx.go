@@ -9,7 +9,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +35,8 @@ type Provider struct {
 	config       testcontainers.RuntimeConfig
 	err          error
 	run          commandRunner
+	portsSDK     sdkPortReader
+	ownedSDK     *ownedSandbox
 	name         string
 	proxy        proxyServer
 	proxyFactory func(context.Context, sandboxRuntime) (proxyServer, error)
@@ -111,44 +112,13 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 		err = errors.Join(fmt.Errorf("choose sbx Docker API host port: %w", portErr), p.cleanupAfterFailure())
 		return
 	}
-	p.mu.Lock()
-	// Reserve the generated name before invoking create. A timeout can leave
-	// a sandbox behind even when the CLI returns an error.
-	p.name = name
-	p.mu.Unlock()
-
-	// create rejects existing names, unlike run, and exits after creating a
-	// running sandbox. Its stdout is intentionally ignored.
-	args := []string{"create", "--name", name, "--kit", dockerTCPKit}
-	for _, kit := range opts.kits {
-		args = append(args, "--kit", kit)
-	}
-	for _, key := range slices.Sorted(maps.Keys(opts.kitArgs)) {
-		args = append(args, "--kit-arg", key+"="+opts.kitArgs[key])
-	}
-	args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:2375/tcp", hostPort), baseImage, cfg.workspace)
-	_, err = run(ctx, args...)
-	if err != nil {
-		if isCreateCollision(err, name) {
-			// create checks for an existing name before issuing its create call.
-			// That sandbox is not ours, even with an unlikely UUID collision.
-			p.mu.Lock()
-			p.name = ""
-			p.mu.Unlock()
-		}
+	if err = p.create(ctx, cfg, opts, name, hostPort); err != nil {
 		err = errors.Join(err, p.cleanupAfterFailure())
 		return
 	}
 
-	// Ending create's CLI session may arm auto-stop. Promote the owned sandbox
-	// to detached mode before exposing its endpoint.
-	_, err = run(ctx, "run", "--detach", "--name", name)
-	if err != nil {
-		err = errors.Join(err, p.cleanupAfterFailure())
-		return
-	}
-
-	dockerURL, discoverErr := discoverDockerURL(ctx, run, name, hostPort)
+	runtime := sandboxRuntime{name: name, run: run, portsSDK: p.portsSDK, workspace: cfg.workspace, bindRoots: cfg.bindRoots}
+	dockerURL, discoverErr := runtime.discoverDockerURL(ctx, hostPort)
 	if discoverErr != nil {
 		err = errors.Join(discoverErr, p.cleanupAfterFailure())
 		return
@@ -161,7 +131,8 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 	if factory == nil {
 		factory = newDockerProxy
 	}
-	proxy, proxyErr := factory(ctx, sandboxRuntime{name: name, run: run, dockerURL: dockerURL, workspace: cfg.workspace, bindRoots: cfg.bindRoots})
+	runtime.dockerURL = dockerURL
+	proxy, proxyErr := factory(ctx, runtime)
 	if proxyErr != nil {
 		err = errors.Join(fmt.Errorf("start sbx Docker proxy: %w", proxyErr), p.cleanupAfterFailure())
 		return
@@ -173,6 +144,48 @@ func (p *Provider) initialize(parent context.Context, opts options) {
 		Name: "sbx", DockerHost: proxy.Host(), DockerSocketPath: "/var/run/docker.sock",
 		PublishedHost: "127.0.0.1", DefaultBridgeNetwork: "bridge",
 	}
+}
+
+func (p *Provider) createCLI(ctx context.Context, cfg configuration, opts options, name string, hostPort int) error {
+	run := p.run
+	p.mu.Lock()
+	// Reserve the generated name before invoking create. A timeout can leave
+	// a sandbox behind even when the CLI returns an error.
+	p.name = name
+	p.mu.Unlock()
+
+	// create rejects existing names, unlike run, and exits after creating a
+	// running sandbox. Its stdout is intentionally ignored.
+	args := make([]string, 0, 9+2*len(opts.kits)+2*len(opts.kitArgs))
+	args = append(args, "create", "--name", name, "--kit", dockerTCPKit)
+	for _, kit := range opts.kits {
+		args = append(args, "--kit", kit)
+	}
+	for _, key := range slices.Sorted(maps.Keys(opts.kitArgs)) {
+		args = append(args, "--kit-arg", key+"="+opts.kitArgs[key])
+	}
+	args = append(args, "--publish", fmt.Sprintf("127.0.0.1:%d:2375/tcp", hostPort), baseImage, cfg.workspace)
+	_, err := run(ctx, args...)
+	if err != nil {
+		if isCreateCollision(err, name) {
+			// create checks for an existing name before issuing its create call.
+			// That sandbox is not ours, even with an unlikely UUID collision.
+			p.mu.Lock()
+			p.name = ""
+			p.mu.Unlock()
+		}
+		return err
+	}
+
+	// Ending create's CLI session may arm auto-stop. Promote the owned sandbox
+	// to detached mode before exposing its endpoint.
+	if _, err = run(ctx, "run", "--detach", "--name", name); err != nil {
+		return err
+	}
+	if cfg.binary == "sbx" {
+		p.adoptCLI(ctx, cfg, name)
+	}
+	return nil
 }
 
 func (p *Provider) cleanupAfterFailure() error {
@@ -223,10 +236,21 @@ func (p *Provider) cleanupResources(ctx context.Context) error {
 		}
 	}
 	if p.name != "" {
-		if _, err := p.run(ctx, "rm", "--force", p.name); err != nil && !isMissingSandbox(err, p.name) {
+		var err error
+		if p.ownedSDK != nil {
+			err = p.ownedSDK.delete(ctx, p.name)
+		} else {
+			_, err = p.run(ctx, "rm", "--force", p.name)
+			if err != nil && isMissingSandbox(err, p.name) {
+				err = nil
+			}
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("remove owned sbx sandbox %q: %w", p.name, err))
 		} else {
 			p.name = ""
+			p.ownedSDK = nil
+			p.portsSDK = nil
 			p.proxy = nil
 		}
 	}
@@ -243,25 +267,14 @@ func newSandboxName() (string, error) {
 	return fmt.Sprintf("tc-go-%s-%s-%s-%s-%s", hex.EncodeToString(id[:4]), hex.EncodeToString(id[4:6]), hex.EncodeToString(id[6:8]), hex.EncodeToString(id[8:10]), hex.EncodeToString(id[10:])), nil
 }
 
-type publishedPort struct {
-	HostIP      string `json:"host_ip"`
-	HostPort    int    `json:"host_port"`
-	SandboxPort int    `json:"sandbox_port"`
-	Protocol    string `json:"protocol"`
-}
-
-func discoverDockerURL(ctx context.Context, run commandRunner, name string, expectedPort int) (*url.URL, error) {
+func (r sandboxRuntime) discoverDockerURL(ctx context.Context, expectedPort int) (*url.URL, error) {
 	if expectedPort < 1 || expectedPort > 65535 {
 		return nil, fmt.Errorf("invalid expected sbx Docker host port %d", expectedPort)
 	}
 	endpoint := net.JoinHostPort("127.0.0.1", strconv.Itoa(expectedPort))
-	output, err := run(ctx, "ports", name, "--format", "json")
+	ports, err := r.listPublished(ctx, true)
 	if err != nil {
 		return nil, fmt.Errorf("discover sbx Docker port: %w", err)
-	}
-	var ports []publishedPort
-	if err := json.Unmarshal(output, &ports); err != nil {
-		return nil, fmt.Errorf("decode sbx published ports: %w", err)
 	}
 	found := false
 	for _, port := range ports {
