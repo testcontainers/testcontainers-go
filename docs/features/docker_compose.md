@@ -47,6 +47,22 @@ Use the advanced `NewDockerComposeWith(...)` constructor allowing you to customi
 - `RemoveOrphans`: remove orphaned containers when the stack is upped.
 - `Wait`: will wait until the containers reached the running|healthy state.
 
+#### Service logs
+
+- Not available until the next release <a href="https://github.com/testcontainers/testcontainers-go"><span class="tc-version">:material-tag: main</span></a>
+
+Pass `WithLogConsumers` to `Up` to receive container output from all services in the stack, including replicas. Each `compose.Log` contains the service name, container name, output type (`STDOUT` or `STDERR`) and output bytes. TTY containers combine both streams into `STDOUT`. Output arrives in chunks, which are not necessarily complete lines.
+
+Consumers are attached before services start, so they receive diagnostics during Compose health checks and `WaitForService` strategies. Unlike `WithLogger`, this option forwards application output. `Up` still returns when startup and the configured waits complete; log streaming continues afterwards.
+
+<!--codeinclude-->
+[Consume service logs](../../modules/compose/compose_logs_examples_test.go) inside_block:composeLogConsumerExample
+<!--/codeinclude-->
+
+Calls to `Accept` are serialized across containers. Consumers should return promptly and must not call methods on the same stack from `Accept`.
+
+Streaming stops when the `Up` context is canceled, `Up` fails, `Down` or `Close` is called, a subsequent `Up` begins, or the container exits. Keep the context alive while you need logs. Attaching to an existing container replays its available output. This option does not automatically reattach to restarted containers or containers created later outside this `Up` call.
+
 #### Compose Down options
 
 - `RemoveImages`: remove images after the stack is stopped. The `RemoveImagesAll` option will remove all images, while `RemoveImagesLocal` will remove only the images that don't have a tag.
