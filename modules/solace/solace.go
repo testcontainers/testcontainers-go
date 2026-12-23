@@ -5,8 +5,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"io"
+	"text/template"
 	"time"
 
 	"github.com/docker/go-units"

@@ -267,3 +267,24 @@ func TestOptionChaining(t *testing.T) {
 	require.Len(t, opts.queues["queue1"], 2)
 	require.Len(t, opts.queues["queue2"], 1)
 }
+
+func TestRenderSolaceScript(t *testing.T) {
+	opts := defaultOptions()
+
+	options := []Option{
+		WithCredentials("newuser", "p+ssword"),
+		WithQueue("queue1", "topic/>"),
+	}
+
+	for _, option := range options {
+		err := option(&opts)
+		require.NoError(t, err)
+	}
+
+	script, err := renderSolaceScript(opts)
+	require.NoError(t, err)
+
+	// The CLI script is plain text, so values must be rendered as is
+	require.Contains(t, script, "subscription topic topic/>")
+	require.Contains(t, script, "password p+ssword")
+}
