@@ -9,6 +9,7 @@ import (
 type commandRunner func(context.Context, ...string) ([]byte, error)
 
 type sandboxRuntime struct {
+	portsSDK  sdkPortReader
 	name      string
 	run       commandRunner
 	dockerURL *url.URL

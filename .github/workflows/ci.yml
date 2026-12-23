@@ -88,6 +88,9 @@ jobs:
           # The Quay MinIO image requires credentials not available in CI.
           - module: modules/minio
           - module: modules/minio/examples
+          # The Docker Sandboxes Go SDK requires Go 1.27.
+          - go-version: 1.26.x
+            module: modules/sbx
     permissions:
       contents: read  # for actions/checkout to fetch code
       pull-requests: read  # for sonarsource/sonarcloud-github-action to determine which PR to decorate
@@ -158,7 +161,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: [1.26.x, 1.27.x]
+        go-version: [1.27.x]
     uses: ./.github/workflows/ci-test-go.yml
     with:
       go-version: ${{ matrix.go-version }}
@@ -265,8 +268,12 @@ jobs:
           if jq -e 'length > 0' <<< "$MODULES" > /dev/null; then
             required+=(lint)
           fi
-          if jq -e 'any(.[]; . != "modules/minio" and . != "modules/minio/examples")' <<< "$MODULES" > /dev/null; then
-            required+=(test-oldstable test-stable)
+          tested_modules=$(jq -c '. - ["modules/minio", "modules/minio/examples"]' <<< "$MODULES")
+          if jq -e 'length > 0' <<< "$tested_modules" > /dev/null; then
+            required+=(test-stable)
+          fi
+          if jq -e 'any(.[]; . != "modules/sbx")' <<< "$tested_modules" > /dev/null; then
+            required+=(test-oldstable)
           fi
           if jq -e 'index("") != null' <<< "$MODULES" > /dev/null; then
             required+=(test-testcontainers-cloud test-reaper-off test-rootless-docker)

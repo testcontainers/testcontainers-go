@@ -30,7 +30,18 @@ TESTCONTAINERS_PROVIDER=sbx go test ./...
 
 You can instead set `provider=sbx` in `~/.testcontainers.properties`. The environment variable takes precedence over the properties file. Select sbx for the test process before any Testcontainers operation.
 
-The module creates the sandbox with `--kit sbx/docker-tcp:latest` and base image `sbx/shell:1.0.0`. The `sbx` CLI pulls and loads the published Docker TCP kit. After creation, the module runs `sbx run --detach --name <name>` to keep its owned sandbox running until explicit cleanup, then discovers the Docker endpoint.
+The sbx module requires Go 1.27 or later. By default, it uses the Docker Sandboxes Go SDK to create a sandbox on a running local daemon that supports host workspace mounts. The provider requests `sbx/shell:1.0.0` and `sbx/docker-tcp:latest`, mounts the workspace, and saves the sandbox ID for cleanup.
+
+!!! warning "Stored credentials and kits"
+    On a compatible daemon, the SDK can automatically bind a stored default sbx secret when a kit declares a matching service and accepts the secret type, even if the credential declaration is optional. This can include a GitHub token or an OAuth refresh token, depending on the service. Review the kits and their dependencies before running tests, and use only kits you trust with that access.
+
+    The provider has no per-run credential override. Use `sbx secret ls` to inspect stored secrets and `sbx secret set` to change a default. Changing a default can also affect other sandboxes that use the same secret store. To avoid a binding, omit the optional kit that requests it or run tests under a separate OS user or VM with a credential store that lacks the matching secret.
+
+Keep the `sbx` CLI installed. When the daemon supports listing ports, the provider reads TCP bindings through the SDK to verify the Docker endpoint and track container ports. It uses the CLI for incomplete binding data or checks that include UDP. The provider also uses the CLI to publish the Docker API on IPv4 loopback, manage TCP and UDP port mappings, and mount and unmount host paths while containers run.
+
+A custom executable keeps the entire lifecycle on the CLI. Local paths, `.zip` kits, Git sources, and `WithKitArgs` select CLI creation. An unprefixed reference with no `/` also uses the CLI, even if the path does not exist. For unprefixed references containing `/`, an existing local path takes precedence over an OCI image. Prefix a valid OCI image reference with `oci://` to skip local path checks and allow the SDK to use an image name with no `/`.
+
+The provider also uses the CLI if it cannot discover a compatible local daemon before creation. This lets the CLI start a stopped daemon. After `sbx run --detach`, the provider compares the sandbox ID and name from `sbx inspect` with the SDK response. When both match on a compatible daemon, the SDK handles port discovery and cleanup. Otherwise the provider continues using the CLI. Once SDK creation starts, the provider returns any creation error without retrying through the CLI.
 
 ## Module Reference
 
@@ -107,6 +118,8 @@ By default, only the workspace is allowed. Call `WithBindRoots()` to clear inher
 
 `WithAppName(name string)` sets the CLI namespace for every sbx command, overriding `TESTCONTAINERS_SBX_APP_NAME`. Names accept up to 20 ASCII letters, digits, hyphens, and underscores. Later values replace earlier ones.
 
+For a named namespace, the provider reads the socket from `sbx --app-name <name> daemon status --format json` and connects the SDK to that daemon. If discovery fails, the provider keeps using the named CLI namespace.
+
 The default is the CLI's default namespace. Call `WithAppName("")` to clear an inherited namespace. Authenticate the chosen namespace before running tests, for example with `sbx --app-name tc-tests login`.
 
 <!--codeinclude-->
@@ -127,7 +140,7 @@ This example requires the [local example kit](#local-example-kit). Replace the p
 
 Use version tags or digests for reproducible published kits. sbx validates duplicate names, dependencies, and compatibility, and determines installation order. Include any required dependency kits explicitly. Source policies and credentials must permit unattended use. See [Use kits](https://docs.docker.com/ai/sandboxes/customize/use-kits/) for source formats and composition rules.
 
-Kits customize the sandbox environment; installed tools do not automatically appear inside child containers. V3 kits are chosen at creation and cannot be added with `sbx kit add` afterward. Use a separate test process for a different kit combination. Creation errors retain the CLI diagnostic and trigger owned-sandbox cleanup.
+Kits customize the sandbox environment; installed tools do not automatically appear inside child containers. V3 kits are chosen at creation and cannot be added with `sbx kit add` afterward. Use a separate test process for a different kit combination. Creation errors retain the diagnostic from the SDK or CLI.
 
 #### WithKitArgs
 
@@ -160,7 +173,7 @@ docker buildx create --driver docker-container --use
 
 ## Cleanup in TestMain
 
-Call `sbx.Cleanup` after `m.Run()` with a fresh, bounded context, then exit with the test result. A named import of `sbx` for `Cleanup` also registers the provider, so a blank import is unnecessary in the same test binary.
+Call `sbx.Cleanup` after `m.Run()` and retry once after a short pause if cleanup fails. Use a fresh, bounded context for each attempt. If both attempts fail, report the final error and exit with a nonzero code, preserving any existing test failure code. A named import of `sbx` for `Cleanup` also registers the provider, so a blank import is unnecessary in the same test binary.
 
 ```go
 package mypackage_test
@@ -178,19 +191,31 @@ import (
 func TestMain(m *testing.M) {
     code := m.Run()
 
-    ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-    if err := sbx.Cleanup(ctx); err != nil {
-        fmt.Fprintf(os.Stderr, "sbx cleanup: %v\n", err)
+    var cleanupErr error
+    for attempt := range 2 {
+        if attempt > 0 {
+            time.Sleep(time.Second)
+        }
+        ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+        cleanupErr = sbx.Cleanup(ctx)
+        cancel()
+        if cleanupErr == nil {
+            break
+        }
+    }
+    if cleanupErr != nil {
+        fmt.Fprintf(os.Stderr, "sbx cleanup: %v\n", cleanupErr)
         if code == 0 {
             code = 1
         }
     }
-    cancel()
     os.Exit(code)
 }
 ```
 
 `Cleanup` removes the sandbox owned by this process and is safe to call when it was never started. If removal fails, it returns an error and can be retried; report that error so the run does not appear successful. Process termination before `TestMain` reaches cleanup can leave a sandbox behind.
+
+If the SDK loses the create response or cannot decode it, the daemon may still have accepted the request. Cleanup looks up the sandbox by its generated name and verifies the provider's ownership label before deleting it. A lookup can fail while creation is still in progress and return `resolve uncertain sandbox creation`. The example retries before exiting. Retries can keep returning errors indefinitely if the name remains absent or ownership cannot be verified.
 
 ## Runtime behavior
 
@@ -231,7 +256,7 @@ The script accepts `TESTCONTAINERS_SBX_BINARY` for a custom CLI, `TESTCONTAINERS
 TESTCONTAINERS_SBX_TIMEOUT=8m TESTCONTAINERS_SBX_GO_TEST_TIMEOUT=45m ./scripts/test-sbx.sh all
 ```
 
-CI runs the same `all` mode on Ubuntu 24.04 with Go `1.26.x` and `1.27.x` when sbx, core runtime, Compose, or sbx CI files change. The shared Go test workflow installs sbx through the existing per-module dependency hook, selecting `modules/sbx` for this runtime. A machine without working sandbox virtualization cannot run these real tests.
+CI runs the same `all` mode on Ubuntu 24.04 with Go `1.27.x` when sbx, core runtime, Compose, or sbx CI files change. The shared Go test workflow installs sbx through the existing per-module dependency hook, selecting `modules/sbx` for this runtime. A machine without working sandbox virtualization cannot run these real tests.
 
 CI uses the organization secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`; the caller passes both explicitly to the shared Go test workflow. The account and token must be accepted by `sbx login --username <username> --password-stdin` and satisfy applicable sbx organization policy. Login, tests, and final logout use a unique CLI namespace derived from the workflow run, attempt, and Go matrix leg. Missing credentials fail trusted runs before installation; whitespace-only credentials fail login validation.
 
