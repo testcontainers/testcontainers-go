@@ -2,18 +2,23 @@ package testcontainers_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/containerd/errdefs"
+	"github.com/moby/moby/client"
 	"github.com/stretchr/testify/require"
 
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"github.com/testcontainers/testcontainers-go/internal/core"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -99,6 +104,47 @@ func TestExposeHostPorts_HostStartsAfterCreation(t *testing.T) {
 			},
 		}),
 	)
+}
+
+func TestExposeHostPorts_CreateFails(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	cli, err := testcontainers.NewDockerClientWithOpts(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cli.Close() })
+
+	errPreCreate := errors.New("pre-create failed")
+	var sshdIDs []string
+
+	c, err := testcontainers.Run(ctx, "alpine",
+		testcontainers.WithHostPortAccess(8080),
+		testcontainers.WithLifecycleHooks(testcontainers.ContainerLifecycleHooks{
+			PreCreates: []testcontainers.ContainerRequestHook{
+				func(ctx context.Context, _ testcontainers.ContainerRequest) error {
+					// The SSHD container is already running at this point.
+					containers, err := cli.ContainerList(ctx, client.ContainerListOptions{
+						Filters: make(client.Filters).Add("label", core.LabelSessionID+"="+testcontainers.SessionID()),
+					})
+					if err != nil {
+						return err
+					}
+					for _, ctr := range containers.Items {
+						if strings.Contains(ctr.Image, "testcontainers/sshd") {
+							sshdIDs = append(sshdIDs, ctr.ID)
+						}
+					}
+					return errPreCreate
+				},
+			},
+		}),
+	)
+	testcontainers.CleanupContainer(t, c)
+	require.ErrorIs(t, err, errPreCreate)
+	require.Len(t, sshdIDs, 1)
+
+	_, err = cli.ContainerInspect(ctx, sshdIDs[0], client.ContainerInspectOptions{})
+	require.ErrorIs(t, err, errdefs.ErrNotFound, "the sshd container should have been removed")
 }
 
 func testExposeHostPorts(t *testing.T, hostPorts []int, hasNetwork, hasHostAccess bool, extraOpts ...testcontainers.ContainerCustomizer) {
