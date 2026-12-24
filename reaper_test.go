@@ -2139,7 +2139,7 @@ func (c *failingClient) Close() error {
 }
 
 func (c *failingClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
-	return client.ContainerListResult{Items: []container.Summary{{ID: "id", Names: []string{"/reused"}}}}, nil
+	return client.ContainerListResult{Items: []container.Summary{{ID: testSessionID, Names: []string{"/reused"}}}}, nil
 }
 
 func (c *failingClient) ContainerInspect(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
@@ -2150,13 +2150,36 @@ func (c *failingClient) NetworkCreate(context.Context, string, client.NetworkCre
 	return client.NetworkCreateResult{}, c.err
 }
 
+// runningClient finds a running container, which can be terminated.
+type runningClient struct {
+	failingClient
+}
+
+func (c *runningClient) ContainerInspect(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	return client.ContainerInspectResult{Container: container.InspectResponse{
+		State: &container.State{Status: container.StateRunning, Running: true},
+	}}, nil
+}
+
+func (c *runningClient) ContainerLogs(context.Context, string, client.ContainerLogsOptions) (client.ContainerLogsResult, error) {
+	return nil, c.err
+}
+
+func (c *runningClient) ContainerStop(context.Context, string, client.ContainerStopOptions) (client.ContainerStopResult, error) {
+	return client.ContainerStopResult{}, nil
+}
+
+func (c *runningClient) ContainerRemove(context.Context, string, client.ContainerRemoveOptions) (client.ContainerRemoveResult, error) {
+	return client.ContainerRemoveResult{}, nil
+}
+
 // Test_ReaperConnClosedOnError tests that failing to create a network or to
 // reuse a container closes the connection made to the reaper for it, rather
 // than leaking it.
 func Test_ReaperConnClosedOnError(t *testing.T) {
 	errDaemon := errors.New("daemon error")
 
-	run := func(t *testing.T, create func(p *DockerProvider) error) {
+	run := func(t *testing.T, apiClient client.APIClient, create func(p *DockerProvider) error) {
 		t.Helper()
 		reaperDisable(t, false)
 
@@ -2182,13 +2205,22 @@ func Test_ReaperConnClosedOnError(t *testing.T) {
 			container: &runningContainer{},
 		}
 
-		err := create(&DockerProvider{
-			DockerProviderOptions: &DockerProviderOptions{
-				GenericProviderOptions: &GenericProviderOptions{defaultNetwork: Bridge},
-			},
-			client: &failingClient{err: errDaemon},
-		})
-		require.ErrorIs(t, err, errDaemon)
+		created := make(chan error, 1)
+		go func() {
+			created <- create(&DockerProvider{
+				DockerProviderOptions: &DockerProviderOptions{
+					GenericProviderOptions: &GenericProviderOptions{Logger: log.TestLogger(t), defaultNetwork: Bridge},
+				},
+				client: apiClient,
+			})
+		}()
+
+		select {
+		case err := <-created:
+			require.ErrorIs(t, err, errDaemon)
+		case <-time.After(time.Second * 5):
+			t.Fatal("closing the connection to the reaper should not block")
+		}
 
 		select {
 		case <-closed:
@@ -2198,15 +2230,30 @@ func Test_ReaperConnClosedOnError(t *testing.T) {
 	}
 
 	t.Run("create-network", func(t *testing.T) {
-		run(t, func(p *DockerProvider) error {
+		run(t, &failingClient{err: errDaemon}, func(p *DockerProvider) error {
 			_, err := p.CreateNetwork(context.Background(), NetworkRequest{Name: "test"})
 			return err
 		})
 	})
 
 	t.Run("reuse-container", func(t *testing.T) {
-		run(t, func(p *DockerProvider) error {
+		run(t, &failingClient{err: errDaemon}, func(p *DockerProvider) error {
 			_, err := p.ReuseOrCreateContainer(context.Background(), ContainerRequest{Name: "reused"})
+			return err
+		})
+	})
+
+	t.Run("reuse-container-terminated-by-hook", func(t *testing.T) {
+		terminate := func(ctx context.Context, ctr Container) error {
+			// Twice, because terminating a container again is not an error.
+			return errors.Join(ctr.Terminate(ctx), ctr.Terminate(ctx), errDaemon)
+		}
+
+		run(t, &runningClient{failingClient{err: errDaemon}}, func(p *DockerProvider) error {
+			_, err := p.ReuseOrCreateContainer(context.Background(), ContainerRequest{
+				Name:           "reused",
+				LifecycleHooks: []ContainerLifecycleHooks{{PostReadies: []ContainerHook{terminate}}},
+			})
 			return err
 		})
 	})

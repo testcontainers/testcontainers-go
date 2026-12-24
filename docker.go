@@ -1476,10 +1476,14 @@ func (p *DockerProvider) ReuseOrCreateContainer(ctx context.Context, req Contain
 			return nil, fmt.Errorf("reaper connect: %w", err)
 		}
 
-		// Cleanup on error.
+		// Cleanup on error. This must not block, because a lifecycle hook may
+		// have terminated the container and closed the connection already.
 		defer func() {
 			if err != nil {
-				termSignal <- true
+				select {
+				case termSignal <- true:
+				default:
+				}
 			}
 		}()
 	}
