@@ -1093,9 +1093,10 @@ func (r *Reaper) keep(conn *reaperConn) error {
 	return nil
 }
 
-// hold returns a channel that closes conn when it is sent to or closed.
+// hold returns a channel that closes conn when it is sent to or closed. It has
+// a buffer, so that a sender that doesn't wait can't miss the receiver.
 func hold(conn net.Conn) chan bool {
-	termSignal := make(chan bool)
+	termSignal := make(chan bool, 1)
 	go func() {
 		defer conn.Close()
 		<-termSignal

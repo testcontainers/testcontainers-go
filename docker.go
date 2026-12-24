@@ -1464,7 +1464,9 @@ func (p *DockerProvider) ReuseOrCreateContainer(ctx context.Context, req Contain
 
 	var termSignal chan bool
 	if !p.config.RyukDisabled {
-		r, err := spawner.reaper(context.WithValue(ctx, core.DockerHostContextKey, p.host), sessionID, p)
+		// Don't shadow err, the deferred cleanup needs the one that is returned.
+		var r *Reaper
+		r, err = spawner.reaper(context.WithValue(ctx, core.DockerHostContextKey, p.host), sessionID, p)
 		if err != nil {
 			return nil, fmt.Errorf("reaper: %w", err)
 		}
@@ -1474,10 +1476,14 @@ func (p *DockerProvider) ReuseOrCreateContainer(ctx context.Context, req Contain
 			return nil, fmt.Errorf("reaper connect: %w", err)
 		}
 
-		// Cleanup on error.
+		// Cleanup on error. This must not block, because a lifecycle hook may
+		// have terminated the container and closed the connection already.
 		defer func() {
 			if err != nil {
-				termSignal <- true
+				select {
+				case termSignal <- true:
+				default:
+				}
 			}
 		}()
 	}
@@ -1706,7 +1712,9 @@ func (p *DockerProvider) CreateNetwork(ctx context.Context, req NetworkRequest) 
 
 	var termSignal chan bool
 	if !p.config.RyukDisabled {
-		r, err := spawner.reaper(context.WithValue(ctx, core.DockerHostContextKey, p.host), sessionID, p)
+		// Don't shadow err, the deferred cleanup needs the one that is returned.
+		var r *Reaper
+		r, err = spawner.reaper(context.WithValue(ctx, core.DockerHostContextKey, p.host), sessionID, p)
 		if err != nil {
 			return nil, fmt.Errorf("reaper: %w", err)
 		}
