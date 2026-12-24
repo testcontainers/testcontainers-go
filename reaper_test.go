@@ -2128,6 +2128,90 @@ func Test_ReaperConnect(t *testing.T) {
 	})
 }
 
+// failingClient finds a container, but fails to inspect it and to create networks.
+type failingClient struct {
+	client.APIClient
+	err error
+}
+
+func (c *failingClient) Close() error {
+	return nil
+}
+
+func (c *failingClient) ContainerList(context.Context, client.ContainerListOptions) (client.ContainerListResult, error) {
+	return client.ContainerListResult{Items: []container.Summary{{ID: "id", Names: []string{"/reused"}}}}, nil
+}
+
+func (c *failingClient) ContainerInspect(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+	return client.ContainerInspectResult{}, c.err
+}
+
+func (c *failingClient) NetworkCreate(context.Context, string, client.NetworkCreateOptions) (client.NetworkCreateResult, error) {
+	return client.NetworkCreateResult{}, c.err
+}
+
+// Test_ReaperConnClosedOnError tests that failing to create a network or to
+// reuse a container closes the connection made to the reaper for it, rather
+// than leaking it.
+func Test_ReaperConnClosedOnError(t *testing.T) {
+	errDaemon := errors.New("daemon error")
+
+	run := func(t *testing.T, create func(p *DockerProvider) error) {
+		t.Helper()
+		reaperDisable(t, false)
+
+		closed := make(chan struct{})
+		port := serveTCP(t, func(conn net.Conn) {
+			r := bufio.NewReader(conn)
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+
+			_, _ = conn.Write(reaperAck)
+
+			_, _ = io.Copy(io.Discard, r)
+			close(closed)
+		})
+
+		original := spawner
+		t.Cleanup(func() { spawner = original })
+		spawner = newReaperSpawner()
+		spawner.instance = &Reaper{
+			SessionID: testSessionID,
+			Endpoint:  net.JoinHostPort("127.0.0.1", strconv.Itoa(int(port))),
+			container: &runningContainer{},
+		}
+
+		err := create(&DockerProvider{
+			DockerProviderOptions: &DockerProviderOptions{
+				GenericProviderOptions: &GenericProviderOptions{defaultNetwork: Bridge},
+			},
+			client: &failingClient{err: errDaemon},
+		})
+		require.ErrorIs(t, err, errDaemon)
+
+		select {
+		case <-closed:
+		case <-time.After(time.Second * 5):
+			t.Fatal("the connection to the reaper should be closed")
+		}
+	}
+
+	t.Run("create-network", func(t *testing.T) {
+		run(t, func(p *DockerProvider) error {
+			_, err := p.CreateNetwork(context.Background(), NetworkRequest{Name: "test"})
+			return err
+		})
+	})
+
+	t.Run("reuse-container", func(t *testing.T) {
+		run(t, func(p *DockerProvider) error {
+			_, err := p.ReuseOrCreateContainer(context.Background(), ContainerRequest{Name: "reused"})
+			return err
+		})
+	})
+}
+
 // Test_ReaperCleanupClosesConn tests that cleaning up the spawner's reaper
 // closes the connection it holds, as well as terminating its container.
 func Test_ReaperCleanupClosesConn(t *testing.T) {
