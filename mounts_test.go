@@ -75,6 +75,22 @@ func TestImageMount(t *testing.T) {
 	})
 }
 
+func TestContainerMounts_PrepareMounts_keepsVolumeOptions(t *testing.T) {
+	t.Parallel()
+
+	volumeOptions := &mount.VolumeOptions{Labels: map[string]string{"hello": "world"}}
+	mounts := testcontainers.ContainerMounts{
+		{
+			Source: testcontainers.DockerVolumeMountSource{Name: "app-data", VolumeOptions: volumeOptions},
+			Target: "/data",
+		},
+	}
+
+	mounts.PrepareMounts()
+
+	require.Equal(t, &mount.VolumeOptions{Labels: map[string]string{"hello": "world"}}, volumeOptions)
+}
+
 func TestContainerMounts_PrepareMounts(t *testing.T) {
 	volumeOptions := &mount.VolumeOptions{
 		Labels: testcontainers.GenericLabels(),
@@ -143,6 +159,29 @@ func TestContainerMounts_PrepareMounts(t *testing.T) {
 					VolumeOptions: &mount.VolumeOptions{
 						NoCopy: true,
 						Labels: expectedLabels,
+					},
+				},
+			},
+		},
+		{
+			name: "Single volume mount - with options without labels",
+			mounts: testcontainers.ContainerMounts{
+				{
+					Source: testcontainers.DockerVolumeMountSource{
+						Name:          "app-data",
+						VolumeOptions: &mount.VolumeOptions{NoCopy: true},
+					},
+					Target: "/data",
+				},
+			},
+			want: []mount.Mount{
+				{
+					Type:   mount.TypeVolume,
+					Source: "app-data",
+					Target: "/data",
+					VolumeOptions: &mount.VolumeOptions{
+						NoCopy: true,
+						Labels: testcontainers.GenericLabels(),
 					},
 				},
 			},

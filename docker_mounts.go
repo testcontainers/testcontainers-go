@@ -2,6 +2,7 @@ package testcontainers
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 
 	"github.com/moby/moby/api/types/mount"
@@ -179,12 +180,18 @@ func mapToDockerMounts(containerMounts ContainerMounts) []mount.Mount {
 		}
 
 		if mountType == mount.TypeVolume {
-			if containerMount.VolumeOptions == nil {
-				containerMount.VolumeOptions = &mount.VolumeOptions{
-					Labels: make(map[string]string),
-				}
+			// Copy the options, so the labels are not added to the ones of the caller.
+			var volumeOptions mount.VolumeOptions
+			if containerMount.VolumeOptions != nil {
+				volumeOptions = *containerMount.VolumeOptions
 			}
-			AddGenericLabels(containerMount.VolumeOptions.Labels)
+
+			labels := make(map[string]string, len(volumeOptions.Labels))
+			maps.Copy(labels, volumeOptions.Labels)
+			AddGenericLabels(labels)
+
+			volumeOptions.Labels = labels
+			containerMount.VolumeOptions = &volumeOptions
 		}
 
 		mounts = append(mounts, containerMount)
