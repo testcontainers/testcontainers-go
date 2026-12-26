@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -60,7 +61,8 @@ func validateSessionID(sessionID string) error {
 // testcontainersConfig {
 
 // Config represents the configuration for Testcontainers.
-// User values are read from ~/.testcontainers.properties file which can be overridden
+// User values are read from the testcontainers properties file in the user config
+// directory, falling back to ~/.testcontainers.properties, and can be overridden
 // using the specified environment variables. For more information, see [Custom Configuration].
 //
 // The Ryuk prefixed fields controls the [Garbage Collector] feature, which ensures that
@@ -228,12 +230,11 @@ func read() Config {
 		return config
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
+	tcProp := findPropertiesFile()
+	if tcProp == "" {
 		return applyEnvironmentConfiguration(config)
 	}
 
-	tcProp := filepath.Join(home, ".testcontainers.properties")
 	// init from a file
 	properties, err := properties.LoadFile(tcProp, properties.UTF8)
 	if err != nil {
@@ -246,6 +247,49 @@ func read() Config {
 	}
 
 	return applyEnvironmentConfiguration(config)
+}
+
+// findPropertiesFile returns the path to the first existing testcontainers
+// properties file, checking the OS-specific user configuration directory before
+// falling back to the legacy ~/.testcontainers.properties location.
+func findPropertiesFile() string {
+	for _, path := range propertiesFilePaths() {
+		info, err := os.Stat(path)
+		if err == nil && !info.IsDir() {
+			return path
+		}
+	}
+
+	return ""
+}
+
+// propertiesFilePaths returns the candidate paths for the testcontainers
+// properties file, in order of precedence.
+func propertiesFilePaths() []string {
+	const (
+		propertiesFile       = "testcontainers.properties"
+		altPropertiesFile    = "testcontainer.properties"
+		legacyPropertiesFile = ".testcontainers.properties"
+	)
+
+	var paths []string
+
+	if configDir, err := os.UserConfigDir(); err == nil && configDir != "" {
+		paths = append(paths,
+			filepath.Join(configDir, propertiesFile),
+			filepath.Join(configDir, altPropertiesFile),
+		)
+	}
+
+	if runtime.GOOS == "darwin" {
+		paths = append(paths, filepath.Join("/Library/Application Support", propertiesFile))
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, legacyPropertiesFile))
+	}
+
+	return paths
 }
 
 func parseBool(input string) bool {

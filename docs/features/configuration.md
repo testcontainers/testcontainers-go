@@ -6,10 +6,13 @@ You can override some default properties if your environment requires that.
 The configuration will be loaded from multiple locations. Properties are considered in the following order:
 
 1. Environment variables
-2. `.testcontainers.properties` in user's home folder. Example locations:  
-**Linux:** `/home/myuser/.testcontainers.properties`  
-**Windows:** `C:/Users/myuser/.testcontainers.properties`  
-**macOS:** `/Users/myuser/.testcontainers.properties`
+2. `testcontainers.properties` in the user's configuration directory. Example locations:  
+**Linux:** `$XDG_CONFIG_HOME/testcontainers.properties`, falling back to `~/.config/testcontainers.properties` when `XDG_CONFIG_HOME` is not set  
+**Windows:** `%AppData%\testcontainers.properties`  
+**macOS:** `~/Library/Application Support/testcontainers.properties` (and `/Library/Application Support/testcontainers.properties`)
+3. `.testcontainers.properties` in the user's home folder, retained for backwards compatibility.
+
+If more than one properties file exists, the first one found in the order above is used. The legacy `testcontainer.properties` file name is also accepted in the user's configuration directory.
 
 Note that when using environment variables, configuration property names should be set in upper 
 case with underscore separators, preceded by `TESTCONTAINERS_` - e.g. `ryuk.disabled` becomes 

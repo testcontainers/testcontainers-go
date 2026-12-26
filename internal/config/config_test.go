@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -33,6 +34,7 @@ func resetTestEnv(t *testing.T) {
 	t.Setenv("RYUK_REQUEST_TIMEOUT", "")
 	t.Setenv("TESTCONTAINERS_RYUK_REQUEST_TIMEOUT", "")
 	t.Setenv("TESTCONTAINERS_PROVIDER", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
 }
 
 func TestReadConfig(t *testing.T) {
@@ -654,6 +656,87 @@ func TestReadTCConfig(t *testing.T) {
 				assert.Equal(t, tt.expected, config, "Configuration doesn't not match")
 			})
 		}
+	})
+}
+
+func TestReadTCConfigFromStandardLocation(t *testing.T) {
+	resetTestEnv(t)
+
+	// setupUserConfig sets up an isolated home and user config directory for
+	// the current OS and returns both.
+	setupUserConfig := func(t *testing.T) (home, configDir string) {
+		t.Helper()
+
+		home = t.TempDir()
+		t.Setenv("USERPROFILE", home)
+
+		if runtime.GOOS == "windows" {
+			configDir = t.TempDir()
+			t.Setenv("AppData", configDir)
+			return home, configDir
+		}
+
+		t.Setenv("HOME", home)
+
+		if runtime.GOOS == "darwin" {
+			configDir = filepath.Join(home, "Library", "Application Support")
+		} else {
+			t.Setenv("XDG_CONFIG_HOME", "")
+			configDir = filepath.Join(home, ".config")
+		}
+
+		return home, configDir
+	}
+
+	t.Run("properties file in user config directory", func(t *testing.T) {
+		for _, fileName := range []string{"testcontainers.properties", "testcontainer.properties"} {
+			t.Run(fileName, func(t *testing.T) {
+				_, configDir := setupUserConfig(t)
+				require.NoError(t, os.MkdirAll(configDir, 0o755))
+
+				path := filepath.Join(configDir, fileName)
+				require.NoError(t, os.WriteFile(path, []byte("provider=podman"), 0o600))
+
+				config := read()
+				assert.Equal(t, "podman", config.Provider)
+			})
+		}
+	})
+
+	t.Run("XDG_CONFIG_HOME takes precedence over HOME", func(t *testing.T) {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			t.Skip("XDG_CONFIG_HOME is only used on Unix-like systems other than macOS")
+		}
+
+		xdgConfigHome := t.TempDir()
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", xdgConfigHome)
+
+		require.NoError(t, os.WriteFile(filepath.Join(xdgConfigHome, "testcontainer.properties"), []byte("provider=podman"), 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(home, ".config"), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".config", "testcontainer.properties"), []byte("provider=docker"), 0o600))
+
+		config := read()
+		assert.Equal(t, "podman", config.Provider)
+	})
+
+	t.Run("standard location takes precedence over legacy file", func(t *testing.T) {
+		home, configDir := setupUserConfig(t)
+		require.NoError(t, os.MkdirAll(configDir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(configDir, "testcontainers.properties"), []byte("provider=podman"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".testcontainers.properties"), []byte("provider=docker"), 0o600))
+
+		config := read()
+		assert.Equal(t, "podman", config.Provider)
+	})
+
+	t.Run("legacy location is still supported", func(t *testing.T) {
+		home, _ := setupUserConfig(t)
+		require.NoError(t, os.WriteFile(filepath.Join(home, ".testcontainers.properties"), []byte("provider=podman"), 0o600))
+
+		config := read()
+		assert.Equal(t, "podman", config.Provider)
 	})
 }
 
