@@ -331,6 +331,11 @@ func (ws *HTTPStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 				req.Header.Set(k, v)
 			}
 
+			// The HTTP client ignores a Host header and sends req.Host instead.
+			if host := req.Header.Get("Host"); host != "" {
+				req.Host = host
+			}
+
 			resp, err := client.Do(req)
 			if err != nil {
 				continue

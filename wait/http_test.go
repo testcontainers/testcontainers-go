@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -733,4 +734,43 @@ func TestHttpStrategyFailsWhileGettingPortDueToExposedPortNoBindings(t *testing.
 	err := wg.WaitUntilReady(context.Background(), target)
 	expected := "no exposed tcp ports or mapped ports - cannot wait for status"
 	require.EqualError(t, err, expected)
+}
+
+func TestHTTPStrategyWaitUntilReadyWithHostHeader(t *testing.T) {
+	for _, header := range []string{"Host", "host"} {
+		t.Run(header, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host != "app.example.com" {
+					w.WriteHeader(http.StatusMisdirectedRequest)
+				}
+			}))
+			defer srv.Close()
+
+			host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+			require.NoError(t, err)
+
+			target := &wait.MockStrategyTarget{
+				HostImpl: func(_ context.Context) (string, error) {
+					return host, nil
+				},
+				MappedPortImpl: func(_ context.Context, _ string) (network.Port, error) {
+					return network.MustParsePort(port), nil
+				},
+				StateImpl: func(_ context.Context) (*container.State, error) {
+					return &container.State{
+						Running: true,
+						Status:  container.StateRunning,
+					}, nil
+				},
+			}
+
+			wg := wait.ForHTTP("/").
+				WithPort("8080").
+				WithHeaders(map[string]string{header: "app.example.com"}).
+				WithStartupTimeout(500 * time.Millisecond).
+				WithPollInterval(10 * time.Millisecond)
+
+			require.NoError(t, wg.WaitUntilReady(context.Background(), target))
+		})
+	}
 }
