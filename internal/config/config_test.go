@@ -749,16 +749,26 @@ func TestFindPropertiesFileReportsInspectionErrors(t *testing.T) {
 
 	resetTestEnv(t)
 
-	restrictedDir := filepath.Join(t.TempDir(), "restricted")
-	require.NoError(t, os.Mkdir(restrictedDir, 0o000))
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var restrictedDir string
+	if runtime.GOOS == "darwin" {
+		// On macOS os.UserConfigDir uses $HOME/Library/Application Support and
+		// ignores XDG_CONFIG_HOME.
+		restrictedDir = filepath.Join(home, "Library", "Application Support")
+		require.NoError(t, os.MkdirAll(restrictedDir, 0o755))
+		require.NoError(t, os.Chmod(restrictedDir, 0o000))
+	} else {
+		restrictedDir = filepath.Join(t.TempDir(), "restricted")
+		require.NoError(t, os.Mkdir(restrictedDir, 0o000))
+		t.Setenv("XDG_CONFIG_HOME", restrictedDir)
+	}
 	t.Cleanup(func() {
 		_ = os.Chmod(restrictedDir, 0o755)
 	})
 
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", restrictedDir)
 	require.NoError(t, os.WriteFile(filepath.Join(home, ".testcontainers.properties"), []byte("provider=podman"), 0o600))
 
 	r, w, err := os.Pipe()
