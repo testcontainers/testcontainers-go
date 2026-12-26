@@ -81,20 +81,24 @@ func (ws *FileStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 
 	timer := time.NewTicker(ws.pollInterval)
 	defer timer.Stop()
+
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		err := ws.matchFile(ctx, target)
+		if err == nil {
+			return nil
+		}
+		if !errdefs.IsNotFound(err) {
+			return fmt.Errorf("copy from container: %w", err)
+		}
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-timer.C:
-			if err := ws.matchFile(ctx, target); err != nil {
-				if errdefs.IsNotFound(err) {
-					// Not found, continue polling.
-					continue
-				}
-
-				return fmt.Errorf("copy from container: %w", err)
-			}
-			return nil
 		}
 	}
 }
