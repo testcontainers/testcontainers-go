@@ -181,6 +181,7 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 			}
 
 			b, err := io.ReadAll(reader)
+			_ = reader.Close()
 			if err != nil {
 				if checkErr != nil {
 					// The container is not usable either, so polling would only run out the timeout.
