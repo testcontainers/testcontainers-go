@@ -42,6 +42,29 @@ func TestForFile(t *testing.T) {
 	errNotFound := errdefs.ErrNotFound.WithMessage("file not found")
 	ctx := context.Background()
 
+	t.Run("ready-before-first-tick", func(t *testing.T) {
+		t.Parallel()
+
+		target := newRunningTarget()
+		target.EXPECT().CopyFileFromContainer(anyContext, testFilename).Return(io.NopCloser(&bytes.Buffer{}), nil)
+
+		err := testForFile().WithPollInterval(time.Second).WaitUntilReady(ctx, target)
+		require.NoError(t, err)
+		target.AssertNumberOfCalls(t, "CopyFileFromContainer", 1)
+	})
+
+	t.Run("already-canceled", func(t *testing.T) {
+		t.Parallel()
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		target := newRunningTarget()
+
+		err := testForFile().WaitUntilReady(canceledCtx, target)
+		require.ErrorIs(t, err, context.Canceled)
+		target.AssertNumberOfCalls(t, "CopyFileFromContainer", 0)
+	})
+
 	t.Run("not-found", func(t *testing.T) {
 		target := newRunningTarget()
 		target.EXPECT().CopyFileFromContainer(anyContext, testFilename).Return(nil, errNotFound)
