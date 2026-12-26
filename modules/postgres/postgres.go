@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -55,7 +56,7 @@ func (c *PostgresContainer) ConnectionString(ctx context.Context, args ...string
 	}
 
 	extraArgs := strings.Join(args, "&")
-	connStr := fmt.Sprintf("postgres://%s:%s@%s/%s?%s", c.user, c.password, endpoint, c.dbName, extraArgs)
+	connStr := fmt.Sprintf("postgres://%s@%s/%s?%s", url.UserPassword(c.user, c.password), endpoint, url.PathEscape(c.dbName), extraArgs)
 	return connStr, nil
 }
 
