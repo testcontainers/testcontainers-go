@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -31,6 +32,10 @@ var (
 
 	// containerNameRegex matches the names accepted by the container runtime.
 	containerNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+	// darwinSystemConfigDir is the system-wide configuration directory checked
+	// on macOS. It is a variable so tests can isolate it from the host.
+	darwinSystemConfigDir = "/Library/Application Support"
 )
 
 // validateSessionID verifies that a user-provided session ID can be used to build the
@@ -60,7 +65,8 @@ func validateSessionID(sessionID string) error {
 // testcontainersConfig {
 
 // Config represents the configuration for Testcontainers.
-// User values are read from ~/.testcontainers.properties file which can be overridden
+// User values are read from the testcontainers properties file in the user config
+// directory, falling back to ~/.testcontainers.properties, and can be overridden
 // using the specified environment variables. For more information, see [Custom Configuration].
 //
 // The Ryuk prefixed fields controls the [Garbage Collector] feature, which ensures that
@@ -228,12 +234,11 @@ func read() Config {
 		return config
 	}
 
-	home, err := os.UserHomeDir()
-	if err != nil {
+	tcProp := findPropertiesFile()
+	if tcProp == "" {
 		return applyEnvironmentConfiguration(config)
 	}
 
-	tcProp := filepath.Join(home, ".testcontainers.properties")
 	// init from a file
 	properties, err := properties.LoadFile(tcProp, properties.UTF8)
 	if err != nil {
@@ -246,6 +251,56 @@ func read() Config {
 	}
 
 	return applyEnvironmentConfiguration(config)
+}
+
+// findPropertiesFile returns the path to the first existing testcontainers
+// properties file, checking the OS-specific user configuration directory before
+// falling back to the legacy ~/.testcontainers.properties location.
+func findPropertiesFile() string {
+	for _, path := range propertiesFilePaths() {
+		info, err := os.Stat(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("could not inspect testcontainers properties file %q: %v\n", path, err)
+			}
+			continue
+		}
+
+		if !info.IsDir() {
+			return path
+		}
+	}
+
+	return ""
+}
+
+// propertiesFilePaths returns the candidate paths for the testcontainers
+// properties file, in order of precedence.
+func propertiesFilePaths() []string {
+	const (
+		propertiesFile       = "testcontainers.properties"
+		altPropertiesFile    = "testcontainer.properties"
+		legacyPropertiesFile = ".testcontainers.properties"
+	)
+
+	var paths []string
+
+	if configDir, err := os.UserConfigDir(); err == nil && configDir != "" {
+		paths = append(paths,
+			filepath.Join(configDir, propertiesFile),
+			filepath.Join(configDir, altPropertiesFile),
+		)
+	}
+
+	if runtime.GOOS == "darwin" {
+		paths = append(paths, filepath.Join(darwinSystemConfigDir, propertiesFile))
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, legacyPropertiesFile))
+	}
+
+	return paths
 }
 
 func parseBool(input string) bool {
