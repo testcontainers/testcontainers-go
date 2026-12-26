@@ -37,6 +37,12 @@ func resetTestEnv(t *testing.T) {
 	t.Setenv("TESTCONTAINERS_PROVIDER", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("AppData", "")
+
+	originalSystemConfigDir := darwinSystemConfigDir
+	darwinSystemConfigDir = t.TempDir()
+	t.Cleanup(func() {
+		darwinSystemConfigDir = originalSystemConfigDir
+	})
 }
 
 func TestReadConfig(t *testing.T) {

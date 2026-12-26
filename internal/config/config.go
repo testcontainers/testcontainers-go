@@ -32,6 +32,10 @@ var (
 
 	// containerNameRegex matches the names accepted by the container runtime.
 	containerNameRegex = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+	// darwinSystemConfigDir is the system-wide configuration directory checked
+	// on macOS. It is a variable so tests can isolate it from the host.
+	darwinSystemConfigDir = "/Library/Application Support"
 )
 
 // validateSessionID verifies that a user-provided session ID can be used to build the
@@ -289,7 +293,7 @@ func propertiesFilePaths() []string {
 	}
 
 	if runtime.GOOS == "darwin" {
-		paths = append(paths, filepath.Join("/Library/Application Support", propertiesFile))
+		paths = append(paths, filepath.Join(darwinSystemConfigDir, propertiesFile))
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
