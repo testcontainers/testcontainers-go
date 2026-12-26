@@ -1,6 +1,7 @@
 package config
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,6 +36,7 @@ func resetTestEnv(t *testing.T) {
 	t.Setenv("TESTCONTAINERS_RYUK_REQUEST_TIMEOUT", "")
 	t.Setenv("TESTCONTAINERS_PROVIDER", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("AppData", "")
 }
 
 func TestReadConfig(t *testing.T) {
@@ -738,6 +740,42 @@ func TestReadTCConfigFromStandardLocation(t *testing.T) {
 		config := read()
 		assert.Equal(t, "podman", config.Provider)
 	})
+}
+
+func TestFindPropertiesFileReportsInspectionErrors(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires a non-root Unix user to trigger a permission error")
+	}
+
+	resetTestEnv(t)
+
+	restrictedDir := filepath.Join(t.TempDir(), "restricted")
+	require.NoError(t, os.Mkdir(restrictedDir, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(restrictedDir, 0o755)
+	})
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", restrictedDir)
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".testcontainers.properties"), []byte("provider=podman"), 0o600))
+
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+
+	originalStdout := os.Stdout
+	os.Stdout = w
+	config := read()
+	os.Stdout = originalStdout
+	require.NoError(t, w.Close())
+
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+
+	assert.Equal(t, "podman", config.Provider)
+	assert.Contains(t, string(out), "could not inspect testcontainers properties file")
 }
 
 func TestValidateSessionID(t *testing.T) {

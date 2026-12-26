@@ -255,7 +255,14 @@ func read() Config {
 func findPropertiesFile() string {
 	for _, path := range propertiesFilePaths() {
 		info, err := os.Stat(path)
-		if err == nil && !info.IsDir() {
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("could not inspect testcontainers properties file %q: %v\n", path, err)
+			}
+			continue
+		}
+
+		if !info.IsDir() {
 			return path
 		}
 	}
