@@ -48,7 +48,12 @@ func ForAll(strategies ...Strategy) *MultiStrategy {
 	}
 }
 
+// Timeout returns the deadline if one is set, otherwise the default timeout of the inner strategies.
+// An outer MultiStrategy applies its default only when this is nil.
 func (ms *MultiStrategy) Timeout() *time.Duration {
+	if ms.deadline != nil {
+		return ms.deadline
+	}
 	return ms.timeout
 }
 
@@ -76,8 +81,8 @@ func (ms *MultiStrategy) String() string {
 }
 
 func (ms *MultiStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget) error {
-	var cancel context.CancelFunc
 	if ms.deadline != nil {
+		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, *ms.deadline)
 		defer cancel()
 	}
@@ -94,21 +99,24 @@ func (ms *MultiStrategy) WaitUntilReady(ctx context.Context, target StrategyTarg
 			continue
 		}
 
-		strategyCtx := ctx
-
-		// Set default Timeout when strategy implements StrategyTimeout
-		if st, ok := strategy.(StrategyTimeout); ok {
-			if ms.Timeout() != nil && st.Timeout() == nil {
-				strategyCtx, cancel = context.WithTimeout(ctx, *ms.Timeout())
-				defer cancel()
-			}
-		}
-
-		err := strategy.WaitUntilReady(strategyCtx, target)
-		if err != nil {
+		if err := ms.waitFor(ctx, strategy, target); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// waitFor runs one inner strategy, releasing its timeout context as soon as it returns.
+func (ms *MultiStrategy) waitFor(ctx context.Context, strategy Strategy, target StrategyTarget) error {
+	// Set default Timeout when strategy implements StrategyTimeout
+	if st, ok := strategy.(StrategyTimeout); ok {
+		if ms.timeout != nil && st.Timeout() == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, *ms.timeout)
+			defer cancel()
+		}
+	}
+
+	return strategy.WaitUntilReady(ctx, target)
 }
