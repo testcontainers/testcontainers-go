@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -53,7 +55,12 @@ func (sc *mockSQLConn) Close() error {
 	return nil
 }
 
-func (sc *mockSQLConn) PrepareContext(_ context.Context, _ string) (driver.Stmt, error) {
+var errMockQuery = errors.New("mock query failed")
+
+func (sc *mockSQLConn) PrepareContext(_ context.Context, query string) (driver.Stmt, error) {
+	if query == "invalid query" {
+		return nil, errMockQuery
+	}
 	return &mockSQLStmt{}, nil
 }
 
@@ -73,6 +80,34 @@ func (st *mockSQLStmt) NumInput() int {
 
 func (st *mockSQLStmt) ExecContext(_ context.Context, _ []driver.NamedValue) (driver.Result, error) {
 	return nil, nil
+}
+
+func TestWaitForSQLQueryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := &MockStrategyTarget{
+			HostImpl: func(_ context.Context) (string, error) {
+				return "localhost", nil
+			},
+			MappedPortImpl: func(_ context.Context, _ string) (network.Port, error) {
+				return network.MustParsePort("49152"), nil
+			},
+			StateImpl: func(_ context.Context) (*container.State, error) {
+				return &container.State{Running: true}, nil
+			},
+		}
+		strategy := ForSQL("3306", "mock", func(_ string, _ network.Port) string { return "" }).
+			WithQuery("invalid query").
+			WithPollInterval(100 * time.Millisecond)
+
+		// A timeout before the first poll has no query error to report.
+		err := strategy.WithStartupTimeout(50*time.Millisecond).WaitUntilReady(t.Context(), target)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.EqualError(t, err, context.DeadlineExceeded.Error())
+
+		err = strategy.WithStartupTimeout(250*time.Millisecond).WaitUntilReady(t.Context(), target)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorIs(t, err, errMockQuery)
+	})
 }
 
 func TestWaitForSQLSucceeds(t *testing.T) {
