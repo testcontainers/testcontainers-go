@@ -159,3 +159,28 @@ func requireVisits(t *testing.T, req testcontainers.ContainerRequest, expected i
 	require.NoError(t, err)
 	require.Equal(t, expected, count)
 }
+
+func TestWalk_typedNil(t *testing.T) {
+	tests := map[string]wait.Strategy{
+		"all":     (*wait.MultiStrategy)(nil),
+		"any":     (*wait.AnyMultiStrategy)(nil),
+		"no-kids": (*wait.LogStrategy)(nil),
+	}
+	for name, nilStrategy := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := nilStrategy
+			require.NoError(t, wait.Walk(&root, func(_ wait.Strategy) error {
+				t.Error("nil strategy visited")
+				return nil
+			}))
+
+			var count int
+			root = wait.ForAll(nilStrategy, wait.ForFile("/tmp/file"))
+			require.NoError(t, wait.Walk(&root, func(_ wait.Strategy) error {
+				count++
+				return nil
+			}))
+			require.Equal(t, 2, count)
+		})
+	}
+}

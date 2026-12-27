@@ -45,7 +45,7 @@ func Walk(root *Strategy, visit VisitFunc) error {
 // walk walks the strategies tree and calls the visit function for each node.
 // It returns an error if the visit function returns an error.
 func walk(root *Strategy, visit VisitFunc) error {
-	if *root == nil {
+	if isNilStrategy(*root) {
 		// No strategy.
 		return nil
 	}
