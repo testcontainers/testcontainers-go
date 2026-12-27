@@ -524,6 +524,25 @@ func TestReadTCConfig(t *testing.T) {
 				},
 			},
 			{
+				"With alternate true values for Ryuk environment variables",
+				`ryuk.disabled=false
+ryuk.container.privileged=false
+ryuk.verbose=false`,
+				map[string]string{
+					"TESTCONTAINERS_RYUK_DISABLED":             "1",
+					"TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "TRUE",
+					"RYUK_VERBOSE": "True",
+				},
+				Config{
+					SessionID:               bootstrap.SessionID(),
+					RyukDisabled:            true,
+					RyukPrivileged:          true,
+					RyukVerbose:             true,
+					RyukConnectionTimeout:   defaultRyukConnectionTimeout,
+					RyukReconnectionTimeout: defaultRyukReconnectionTimeout,
+				},
+			},
+			{
 				"With Ryuk disabled using an env var and properties. Env var does not win because it's not a boolean value",
 				`ryuk.disabled=false`,
 				map[string]string{
