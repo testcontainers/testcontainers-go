@@ -274,17 +274,17 @@ func (ws *HTTPStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		TLSClientConfig:       ws.TLSConfig,
+		TLSClientConfig:       ws.TLSConfig.Clone(), // nil-safe; the caller's config is never written to
 	}
 
 	var proto string
 	if ws.UseTLS {
 		proto = "https"
 		if ws.AllowInsecure {
-			if ws.TLSConfig == nil {
+			if tripper.TLSClientConfig == nil {
 				tripper.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 			} else {
-				ws.TLSConfig.InsecureSkipVerify = true
+				tripper.TLSClientConfig.InsecureSkipVerify = true
 			}
 		}
 	} else {
