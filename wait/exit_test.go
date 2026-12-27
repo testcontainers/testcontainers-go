@@ -20,3 +20,12 @@ func TestWaitForExit(t *testing.T) {
 	err := wg.WaitUntilReady(context.Background(), target)
 	require.NoError(t, err)
 }
+
+func TestWaitForExit_nilState(t *testing.T) {
+	target := newMockStrategyTarget(t)
+	target.EXPECT().State(anyContext).Return(nil, nil)
+
+	wg := wait.NewExitStrategy().WithExitTimeout(100 * time.Millisecond)
+	err := wg.WaitUntilReady(context.Background(), target)
+	require.NoError(t, err)
+}

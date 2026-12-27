@@ -126,3 +126,13 @@ func TestWaitForHealthFailsDueToUnexpectedContainerStatus(t *testing.T) {
 	require.Error(t, err)
 	require.EqualError(t, err, "unexpected container status \"dead\"")
 }
+
+// TestWaitForHealthNilState checks that a missing container state is reported as an error instead of panicking.
+func TestWaitForHealthNilState(t *testing.T) {
+	target := newStateTarget(t, nil)
+
+	wg := wait.NewHealthStrategy().WithStartupTimeout(100 * time.Millisecond)
+	err := wg.WaitUntilReady(context.Background(), target)
+
+	require.EqualError(t, err, "container has no state")
+}

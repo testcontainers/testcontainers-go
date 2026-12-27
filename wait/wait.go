@@ -45,6 +45,8 @@ func checkTarget(ctx context.Context, target StrategyTarget) error {
 
 func checkState(state *container.State) error {
 	switch {
+	case state == nil:
+		return errors.New("container has no state")
 	case state.Running:
 		return nil
 	case state.OOMKilled:
