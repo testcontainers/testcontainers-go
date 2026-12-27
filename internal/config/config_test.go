@@ -27,6 +27,7 @@ func resetTestEnv(t *testing.T) {
 	t.Setenv("TESTCONTAINERS_SESSION_ID", "")
 	t.Setenv("TESTCONTAINERS_RYUK_DISABLED", "")
 	t.Setenv("TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED", "")
+	t.Setenv("TESTCONTAINERS_RYUK_VERBOSE", "")
 	t.Setenv("RYUK_VERBOSE", "")
 	t.Setenv("RYUK_RECONNECTION_TIMEOUT", "")
 	t.Setenv("RYUK_CONNECTION_TIMEOUT", "")
@@ -521,6 +522,25 @@ func TestReadTCConfig(t *testing.T) {
 					SessionID:      bootstrap.SessionID(),
 					RyukDisabled:   true,
 					RyukPrivileged: true,
+				},
+			},
+			{
+				"With alternate true values for Ryuk environment variables",
+				`ryuk.disabled=false
+ryuk.container.privileged=false
+ryuk.verbose=false`,
+				map[string]string{
+					"TESTCONTAINERS_RYUK_DISABLED":             "1",
+					"TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED": "TRUE",
+					"RYUK_VERBOSE": "True",
+				},
+				Config{
+					SessionID:               bootstrap.SessionID(),
+					RyukDisabled:            true,
+					RyukPrivileged:          true,
+					RyukVerbose:             true,
+					RyukConnectionTimeout:   defaultRyukConnectionTimeout,
+					RyukReconnectionTimeout: defaultRyukReconnectionTimeout,
 				},
 			},
 			{

@@ -171,8 +171,8 @@ func read() Config {
 
 	applyEnvironmentConfiguration := func(config Config) Config {
 		ryukDisabledEnv := os.Getenv("TESTCONTAINERS_RYUK_DISABLED")
-		if parseBool(ryukDisabledEnv) {
-			config.RyukDisabled = ryukDisabledEnv == "true"
+		if value, err := strconv.ParseBool(ryukDisabledEnv); err == nil {
+			config.RyukDisabled = value
 		}
 
 		hubImageNamePrefix := os.Getenv("TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX")
@@ -196,13 +196,13 @@ func read() Config {
 		}
 
 		ryukPrivilegedEnv := os.Getenv("TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED")
-		if parseBool(ryukPrivilegedEnv) {
-			config.RyukPrivileged = ryukPrivilegedEnv == "true"
+		if value, err := strconv.ParseBool(ryukPrivilegedEnv); err == nil {
+			config.RyukPrivileged = value
 		}
 
 		ryukVerboseEnv := readTestcontainersEnv("RYUK_VERBOSE")
-		if parseBool(ryukVerboseEnv) {
-			config.RyukVerbose = ryukVerboseEnv == "true"
+		if value, err := strconv.ParseBool(ryukVerboseEnv); err == nil {
+			config.RyukVerbose = value
 		}
 
 		ryukReconnectionTimeoutEnv := readTestcontainersEnv("RYUK_RECONNECTION_TIMEOUT")
@@ -246,11 +246,6 @@ func read() Config {
 	}
 
 	return applyEnvironmentConfiguration(config)
-}
-
-func parseBool(input string) bool {
-	_, err := strconv.ParseBool(input)
-	return err == nil
 }
 
 // readTestcontainersEnv reads the environment variable with the given name.
