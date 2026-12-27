@@ -153,6 +153,17 @@ func TestExecStrategyWaitUntilReady_CustomExitCode(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestExecStrategyWaitUntilReady_NilExitCodeMatcher(t *testing.T) {
+	target := mockExecTarget{
+		exitCode: 10,
+	}
+	wg := wait.NewExecStrategy([]string{"true"}).
+		WithExitCodeMatcher(nil).
+		WithStartupTimeout(2 * time.Second)
+	err := wg.WaitUntilReady(context.Background(), target)
+	require.NoError(t, err)
+}
+
 func TestExecStrategyWaitUntilReady_withExitCode(t *testing.T) {
 	target := mockExecTarget{
 		exitCode: 10,

@@ -111,7 +111,7 @@ func (ws *ExecStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 			if err != nil {
 				return err
 			}
-			if !ws.ExitCodeMatcher(exitCode) {
+			if ws.ExitCodeMatcher != nil && !ws.ExitCodeMatcher(exitCode) {
 				continue
 			}
 			if ws.ResponseMatcher != nil && !ws.ResponseMatcher(resp) {
