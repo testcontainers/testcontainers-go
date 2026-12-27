@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
+	"slices"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,6 +161,11 @@ func TestForCert_partialFiles(t *testing.T) {
 		"inside-first-line":  func(b []byte) []byte { return b[:5] },
 		"inside-first-block": func(b []byte) []byte { return b[:len(b)/2] },
 		"inside-last-line":   func(b []byte) []byte { return b[:len(bytes.TrimSpace(b))-3] },
+		"after-end-marker-in-header": func(b []byte) []byte {
+			first, rest, _ := bytes.Cut(b, []byte("\n"))
+			header := []byte("\nComment: -----END NOTE-----\n\n")
+			return slices.Concat(first, header, rest[:len(rest)/2])
+		},
 	}
 
 	for name, partial := range partials {
@@ -188,6 +194,21 @@ func TestForCert_partialFiles(t *testing.T) {
 			require.NotNil(t, strategy.TLSConfig().RootCAs)
 		})
 	}
+}
+
+func TestForCert_markerInComment(t *testing.T) {
+	content := slices.Concat(caBytes, []byte("\n# example: -----BEGIN CERTIFICATE-----\n"))
+
+	target := newRunningTarget()
+	target.EXPECT().CopyFileFromContainer(anyContext, caFilename).
+		Return(io.NopCloser(bytes.NewReader(content)), nil).Once()
+
+	strategy := wait.ForTLSRootCAs(caFilename).
+		WithStartupTimeout(10 * time.Second).
+		WithPollInterval(time.Millisecond)
+
+	require.NoError(t, strategy.WaitUntilReady(context.Background(), target))
+	require.NotNil(t, strategy.TLSConfig().RootCAs)
 }
 
 func TestForCert_invalidFileFailsAtOnce(t *testing.T) {

@@ -222,12 +222,18 @@ func incompletePEM(data []byte) bool {
 		return true
 	}
 
-	start := bytes.LastIndex(data, []byte(begin))
-	if start < 0 {
-		return false
+	// Only whole lines delimit a block: a comment or a header value may
+	// mention a marker.
+	open := false
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		switch {
+		case bytes.HasPrefix(line, []byte(begin)):
+			open = true
+		case bytes.HasPrefix(line, []byte(end)) && bytes.HasSuffix(line, []byte(tail)):
+			open = false
+		}
 	}
 
-	_, closing, found := bytes.Cut(data[start:], []byte(end))
-
-	return !found || !bytes.Contains(closing, []byte(tail))
+	return open
 }
