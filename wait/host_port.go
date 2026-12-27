@@ -336,7 +336,7 @@ func buildInternalCheckCommand(internalPort network.Port) string {
 	port := internalPort.Num()
 	if internalPort.Proto() == network.UDP {
 		// Without grep the pipeline exits with 127, which internalCheck takes for a missing shell.
-		return fmt.Sprintf(`cat /proc/net/udp* | awk '{print $2}' | grep -i :%04x || exit 1`, port)
+		return fmt.Sprintf(`cat /proc/net/udp /proc/net/udp6 | awk '{print $2}' | grep -i :%04x || exit 1`, port)
 	}
 
 	command := `(
