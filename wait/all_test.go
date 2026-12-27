@@ -187,3 +187,34 @@ func TestMultiStrategy_ValueStrategy(t *testing.T) {
 		require.NoError(t, strategy.WaitUntilReady(context.Background(), NopStrategyTarget{}))
 	})
 }
+
+func TestMultiStrategy_nestedDeadlineBeatsOuterDefault(t *testing.T) {
+	var remaining time.Duration
+	inner := ForAll(ForNop(func(ctx context.Context, _ StrategyTarget) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		remaining = time.Until(deadline)
+		return nil
+	})).WithDeadline(time.Hour)
+
+	outer := ForAll(inner).WithStartupTimeoutDefault(time.Minute)
+
+	require.NoError(t, outer.WaitUntilReady(context.Background(), NopStrategyTarget{}))
+	require.Greater(t, remaining, time.Minute)
+}
+
+func TestMultiStrategy_releasesEachStrategyContext(t *testing.T) {
+	var first context.Context
+	strategy := ForAll(
+		ForNop(func(ctx context.Context, _ StrategyTarget) error {
+			first = ctx
+			return nil
+		}),
+		ForNop(func(context.Context, StrategyTarget) error {
+			require.ErrorIs(t, first.Err(), context.Canceled)
+			return nil
+		}),
+	).WithStartupTimeoutDefault(time.Minute)
+
+	require.NoError(t, strategy.WaitUntilReady(context.Background(), NopStrategyTarget{}))
+}
