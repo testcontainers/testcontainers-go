@@ -65,6 +65,27 @@ func TestReadConfig(t *testing.T) {
 	})
 }
 
+func TestReadConfigInvalidPropertiesFile(t *testing.T) {
+	resetTestEnv(t)
+	t.Cleanup(Reset)
+
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir) // Windows support
+
+	content := `docker.host=tcp://127.0.0.1:2375
+ryuk.container.privileged=true
+ryuk.connection.timeout=not-a-duration
+`
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, ".testcontainers.properties"), []byte(content), 0o600))
+
+	cfg := read()
+
+	// the fields decoded before the failure must not leak into the configuration
+	require.Empty(t, cfg.Host)
+	require.False(t, cfg.RyukPrivileged)
+}
+
 func TestReadTCConfig(t *testing.T) {
 	resetTestEnv(t)
 

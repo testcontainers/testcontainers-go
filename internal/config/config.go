@@ -242,7 +242,8 @@ func read() Config {
 
 	if err := properties.Decode(&config); err != nil {
 		fmt.Printf("invalid testcontainers properties file, returning an empty Testcontainers configuration: %v\n", err)
-		return applyEnvironmentConfiguration(config)
+		// do not leak the fields decoded before the failure
+		return applyEnvironmentConfiguration(Config{})
 	}
 
 	return applyEnvironmentConfiguration(config)
