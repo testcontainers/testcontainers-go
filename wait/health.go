@@ -88,7 +88,7 @@ func (ws *HealthStrategy) WaitUntilReady(ctx context.Context, target StrategyTar
 				return err
 			}
 			if state.Health == nil || state.Health.Status != container.Healthy {
-				time.Sleep(ws.PollInterval)
+				sleep(ctx, ws.PollInterval)
 				continue
 			}
 			return nil

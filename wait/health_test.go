@@ -3,6 +3,7 @@ package wait_test
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -32,6 +33,26 @@ func TestWaitForHealthTimesOutForUnhealthy(t *testing.T) {
 
 	require.Error(t, err)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// TestWaitForHealthStopsAtTimeout checks that a poll interval longer than the timeout does not
+// delay the return.
+func TestWaitForHealthStopsAtTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		target := newStateTarget(t, &container.State{
+			Running: true,
+			Health:  &container.Health{Status: container.Starting},
+		})
+
+		start := time.Now()
+		err := wait.NewHealthStrategy().
+			WithPollInterval(time.Hour).
+			WithStartupTimeout(time.Second).
+			WaitUntilReady(context.Background(), target)
+
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, time.Second, time.Since(start))
+	})
 }
 
 // TestWaitForHealthSucceeds ensures that a healthy container always succeeds.
