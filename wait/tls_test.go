@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,4 +144,85 @@ func ExampleForTLSCert() {
 	// true
 	// testcontainer.go.test
 	// 1
+}
+
+// TestForCert_partialFiles checks that a file read while it is still being written
+// is read again instead of failing the strategy or being kept.
+func TestForCert_partialFiles(t *testing.T) {
+	files := map[string][]byte{
+		caFilename:         caBytes,
+		clientCertFilename: certBytes,
+		clientKeyFilename:  keyBytes,
+	}
+
+	partials := map[string]func([]byte) []byte{
+		"empty":              func([]byte) []byte { return nil },
+		"inside-first-line":  func(b []byte) []byte { return b[:5] },
+		"inside-first-block": func(b []byte) []byte { return b[:len(b)/2] },
+		"inside-last-line":   func(b []byte) []byte { return b[:len(bytes.TrimSpace(b))-3] },
+	}
+
+	for name, partial := range partials {
+		t.Run(name, func(t *testing.T) {
+			target := newRunningTarget()
+			for file, content := range files {
+				reads := 0
+				target.EXPECT().CopyFileFromContainer(anyContext, file).
+					RunAndReturn(func(context.Context, string) (io.ReadCloser, error) {
+						reads++
+						if reads == 1 {
+							return io.NopCloser(bytes.NewReader(partial(content))), nil
+						}
+
+						return io.NopCloser(bytes.NewReader(content)), nil
+					}).Times(2)
+			}
+
+			strategy := wait.ForTLSCert(clientCertFilename, clientKeyFilename).
+				WithRootCAs(caFilename).
+				WithStartupTimeout(10 * time.Second).
+				WithPollInterval(time.Millisecond)
+
+			require.NoError(t, strategy.WaitUntilReady(context.Background(), target))
+			require.Len(t, strategy.TLSConfig().Certificates, 1)
+			require.NotNil(t, strategy.TLSConfig().RootCAs)
+		})
+	}
+}
+
+func TestForCert_invalidFileFailsAtOnce(t *testing.T) {
+	invalid := map[string]string{
+		"not-pem":       "not a certificate",
+		"corrupt-block": "-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+	}
+
+	for name, content := range invalid {
+		t.Run(name, func(t *testing.T) {
+			target := newRunningTarget()
+			target.EXPECT().CopyFileFromContainer(anyContext, caFilename).
+				Return(io.NopCloser(strings.NewReader(content)), nil).Once()
+
+			strategy := wait.ForTLSRootCAs(caFilename).
+				WithStartupTimeout(10 * time.Second).
+				WithPollInterval(time.Millisecond)
+
+			require.ErrorContains(t, strategy.WaitUntilReady(context.Background(), target), "invalid CA cert file")
+		})
+	}
+}
+
+// TestForCert_extraBlocks checks that a file which is usable today is not polled
+// because of a broken block ahead of a complete one.
+func TestForCert_extraBlocks(t *testing.T) {
+	content := append([]byte("-----BEGIN NOTE-----\n!!!\n-----END NOTE-----\n"), caBytes...)
+
+	target := newRunningTarget()
+	target.EXPECT().CopyFileFromContainer(anyContext, caFilename).
+		Return(io.NopCloser(bytes.NewReader(content)), nil).Once()
+
+	strategy := wait.ForTLSRootCAs(caFilename).
+		WithStartupTimeout(10 * time.Second).
+		WithPollInterval(time.Millisecond)
+
+	require.NoError(t, strategy.WaitUntilReady(context.Background(), target))
 }

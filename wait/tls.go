@@ -1,6 +1,7 @@
 package wait
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/containerd/errdefs"
 )
 
 // Validate we implement interface.
@@ -136,6 +139,10 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 					return fmt.Errorf("read CA cert file %q: %w", file, err)
 				}
 
+				if incompletePEM(buf) {
+					return fmt.Errorf("incomplete CA cert file %q: %w", file, errdefs.ErrNotFound)
+				}
+
 				if ws.tlsConfig.RootCAs == nil {
 					ws.tlsConfig.RootCAs = x509.NewCertPool()
 				}
@@ -158,12 +165,20 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 					return fmt.Errorf("read certificate cert %q: %w", ws.certFiles.certPEMFile, err)
 				}
 
+				if incompletePEM(certPEMBlock) {
+					return fmt.Errorf("incomplete certificate cert %q: %w", ws.certFiles.certPEMFile, errdefs.ErrNotFound)
+				}
+
 				return nil
 			}).WithPollInterval(ws.pollInterval),
 			ForFile(ws.certFiles.keyPEMFile).WithMatcher(func(r io.Reader) error {
 				keyPEMBlock, err := io.ReadAll(r)
 				if err != nil {
 					return fmt.Errorf("read certificate key %q: %w", ws.certFiles.keyPEMFile, err)
+				}
+
+				if incompletePEM(keyPEMBlock) {
+					return fmt.Errorf("incomplete certificate key %q: %w", ws.certFiles.keyPEMFile, errdefs.ErrNotFound)
 				}
 
 				cert, err := tls.X509KeyPair(certPEMBlock, keyPEMBlock)
@@ -184,4 +199,35 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 	}
 
 	return strategy.WaitUntilReady(ctx, target)
+}
+
+// incompletePEM reports whether data looks like a PEM file which is still being
+// written: it is empty, or it stops part way through its last block. Content
+// which is complete but wrong is not incomplete, so that it is reported instead
+// of polled.
+func incompletePEM(data []byte) bool {
+	const (
+		begin = "-----BEGIN "
+		end   = "-----END "
+		tail  = "-----"
+	)
+
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return true
+	}
+
+	// The first bytes of an opening line.
+	if strings.HasPrefix(begin, string(data[bytes.LastIndexByte(data, '\n')+1:])) {
+		return true
+	}
+
+	start := bytes.LastIndex(data, []byte(begin))
+	if start < 0 {
+		return false
+	}
+
+	_, closing, found := bytes.Cut(data[start:], []byte(end))
+
+	return !found || !bytes.Contains(closing, []byte(tail))
 }
