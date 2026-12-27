@@ -270,3 +270,27 @@ func TestAnyMultiStrategy_ValueStrategy(t *testing.T) {
 		require.NoError(t, strategy.WaitUntilReady(context.Background(), NopStrategyTarget{}))
 	})
 }
+
+// TestAnyMultiStrategy_NoStrategyRunsAfterReturn checks that the strategies
+// that lost the race have exited by the time WaitUntilReady returns, so the
+// caller can read what they wrote without a data race.
+func TestAnyMultiStrategy_NoStrategyRunsAfterReturn(t *testing.T) {
+	started := make(chan struct{})
+
+	winner := ForNop(func(context.Context, StrategyTarget) error {
+		<-started
+		return nil
+	})
+
+	var loserWrites int
+	loser := ForNop(func(ctx context.Context, _ StrategyTarget) error {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(5 * time.Millisecond)
+		loserWrites++
+		return ctx.Err()
+	})
+
+	require.NoError(t, ForAny(winner, loser).WaitUntilReady(context.Background(), NopStrategyTarget{}))
+	require.Equal(t, 1, loserWrites)
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -79,16 +80,18 @@ func (ms *AnyMultiStrategy) WaitUntilReady(ctx context.Context, target StrategyT
 		return errors.New("no wait strategy supplied")
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel() // All remaining strategies will stop when this fires.
+	ctx, cancelAll := context.WithCancel(ctx)
+	defer cancelAll() // All remaining strategies will stop when this fires.
 
 	if ms.deadline != nil {
-		ctx, cancel = context.WithTimeout(ctx, *ms.deadline)
-		defer cancel()
+		var cancelDeadline context.CancelFunc
+		ctx, cancelDeadline = context.WithTimeout(ctx, *ms.deadline)
+		defer cancelDeadline()
 	}
 
 	resCh := make(chan error, len(ms.Strategies))
 	var valid int
+	var wg sync.WaitGroup
 
 	for _, strategy := range ms.Strategies {
 		if isNilStrategy(strategy) {
@@ -103,23 +106,35 @@ func (ms *AnyMultiStrategy) WaitUntilReady(ctx context.Context, target StrategyT
 		// Set default Timeout when strategy implements StrategyTimeout
 		if st, ok := strategy.(StrategyTimeout); ok {
 			if ms.Timeout() != nil && st.Timeout() == nil {
-				strategyCtx, cancel = context.WithTimeout(ctx, *ms.Timeout())
-				defer cancel()
+				var cancelStrategy context.CancelFunc
+				strategyCtx, cancelStrategy = context.WithTimeout(ctx, *ms.Timeout())
+				defer cancelStrategy()
 			}
 		}
-		go func() { resCh <- strategy.WaitUntilReady(strategyCtx, target) }()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resCh <- strategy.WaitUntilReady(strategyCtx, target)
+		}()
 	}
 
 	if valid == 0 {
 		return nil
 	}
 
+	var err error
 	select {
-	case err := <-resCh:
-		return err
+	case err = <-resCh:
 	case <-ctx.Done():
-		return fmt.Errorf("timed out waiting for strategies: %w", ctx.Err())
+		err = fmt.Errorf("timed out waiting for strategies: %w", ctx.Err())
 	}
+
+	// Stop the remaining strategies and wait for them to exit, so that none of
+	// them touches the target or the caller's state after this method returns.
+	cancelAll()
+	wg.Wait()
+
+	return err
 }
 
 // isNilStrategy reports whether the strategy is nil, or a typed nil of a
