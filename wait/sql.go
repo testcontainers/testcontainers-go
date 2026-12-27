@@ -3,6 +3,7 @@ package wait
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -119,15 +120,24 @@ func (w *waitForSQL) WaitUntilReady(ctx context.Context, target StrategyTarget) 
 		return fmt.Errorf("sql.Open: %w", err)
 	}
 	defer db.Close()
+
+	var lastQueryErr error
 	for {
 		select {
 		case <-ctx.Done():
+			if lastQueryErr != nil {
+				return fmt.Errorf("%w: %w", ctx.Err(), lastQueryErr)
+			}
 			return ctx.Err()
 		case <-ticker.C:
 			if err := checkTarget(ctx, target); err != nil {
 				return err
 			}
 			if _, err := db.ExecContext(ctx, w.query); err != nil {
+				// A final poll racing the deadline can return the context error itself.
+				if !errors.Is(err, ctx.Err()) {
+					lastQueryErr = err
+				}
 				continue
 			}
 			return nil
