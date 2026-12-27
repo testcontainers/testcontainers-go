@@ -127,6 +127,13 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 	if ws.certFiles != nil {
 		size += 2
 	}
+
+	// Pass the timeout to each file strategy, otherwise its 60s default caps the wait.
+	timeout := defaultStartupTimeout()
+	if ws.timeout != nil {
+		timeout = *ws.timeout
+	}
+
 	strategies := make([]Strategy, 0, size)
 	for _, file := range ws.rootFiles {
 		strategies = append(strategies,
@@ -145,7 +152,7 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 				}
 
 				return nil
-			}).WithPollInterval(ws.pollInterval),
+			}).WithStartupTimeout(timeout).WithPollInterval(ws.pollInterval),
 		)
 	}
 
@@ -159,7 +166,7 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 				}
 
 				return nil
-			}).WithPollInterval(ws.pollInterval),
+			}).WithStartupTimeout(timeout).WithPollInterval(ws.pollInterval),
 			ForFile(ws.certFiles.keyPEMFile).WithMatcher(func(r io.Reader) error {
 				keyPEMBlock, err := io.ReadAll(r)
 				if err != nil {
@@ -174,7 +181,7 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 				ws.tlsConfig.Certificates = []tls.Certificate{cert}
 
 				return nil
-			}).WithPollInterval(ws.pollInterval),
+			}).WithStartupTimeout(timeout).WithPollInterval(ws.pollInterval),
 		)
 	}
 

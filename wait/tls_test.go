@@ -99,6 +99,46 @@ func TestForCert(t *testing.T) {
 	})
 }
 
+func TestForCert_startupTimeout(t *testing.T) {
+	files := map[string][]byte{
+		caFilename:         caBytes,
+		clientCertFilename: certBytes,
+		clientKeyFilename:  keyBytes,
+	}
+
+	check := func(t *testing.T, strategy *wait.TLSStrategy, expected time.Duration) {
+		t.Helper()
+
+		start := time.Now()
+		target := newRunningTarget()
+		for name, content := range files {
+			target.EXPECT().CopyFileFromContainer(anyContext, name).
+				RunAndReturn(func(ctx context.Context, _ string) (io.ReadCloser, error) {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					require.WithinDuration(t, start.Add(expected), deadline, 10*time.Second)
+					return io.NopCloser(bytes.NewReader(content)), nil
+				})
+		}
+
+		require.NoError(t, strategy.WaitUntilReady(context.Background(), target))
+	}
+
+	newStrategy := func() *wait.TLSStrategy {
+		return wait.ForTLSCert(clientCertFilename, clientKeyFilename).
+			WithRootCAs(caFilename).
+			WithPollInterval(time.Millisecond)
+	}
+
+	t.Run("default", func(t *testing.T) {
+		check(t, newStrategy(), 60*time.Second)
+	})
+
+	t.Run("longer-than-default", func(t *testing.T) {
+		check(t, newStrategy().WithStartupTimeout(2*time.Minute), 2*time.Minute)
+	})
+}
+
 func ExampleForTLSCert() {
 	ctx := context.Background()
 
