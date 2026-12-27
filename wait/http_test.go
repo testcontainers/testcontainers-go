@@ -10,9 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -733,4 +736,49 @@ func TestHttpStrategyFailsWhileGettingPortDueToExposedPortNoBindings(t *testing.
 	err := wg.WaitUntilReady(context.Background(), target)
 	expected := "no exposed tcp ports or mapped ports - cannot wait for status"
 	require.EqualError(t, err, expected)
+}
+
+// TestHttpStrategyAllowInsecureKeepsCallerTLSConfig checks that AllowInsecure does not change the caller's
+// *tls.Config, and that strategies sharing one config can wait at the same time.
+func TestHttpStrategyAllowInsecureKeepsCallerTLSConfig(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	port, err := network.ParsePort(u.Port() + "/tcp")
+	require.NoError(t, err)
+
+	target := &wait.MockStrategyTarget{
+		HostImpl:       func(_ context.Context) (string, error) { return u.Hostname(), nil },
+		MappedPortImpl: func(_ context.Context, _ string) (network.Port, error) { return port, nil },
+		StateImpl: func(_ context.Context) (*container.State, error) {
+			return &container.State{Running: true, Status: container.StateRunning}, nil
+		},
+	}
+
+	shared := &tls.Config{InsecureSkipVerify: false}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Go(func() {
+			errs <- wait.ForHTTP("/").
+				WithPort(port.String()).
+				WithTLS(true, shared).
+				WithAllowInsecure(true).
+				WithPollInterval(10*time.Millisecond).
+				WithStartupTimeout(5*time.Second).
+				WaitUntilReady(t.Context(), target)
+		})
+	}
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	require.False(t, shared.InsecureSkipVerify, "the caller's tls.Config must not be changed")
 }
