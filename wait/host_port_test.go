@@ -9,6 +9,8 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	osexec "os/exec"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -768,5 +770,77 @@ func TestInternalCheckStopsWaitingWhenContextExpiresDuringPollInterval(t *testin
 		require.Equal(t, 1, attempts)
 	case <-time.After(10 * time.Second):
 		t.Fatal("internalCheck kept sleeping after the context expired")
+	}
+}
+
+// runLocally runs the command on this machine, with only the given environment.
+func runLocally(env ...string) func(context.Context, []string, ...exec.ProcessOption) (int, io.Reader, error) {
+	return func(ctx context.Context, cmd []string, _ ...exec.ProcessOption) (int, io.Reader, error) {
+		c := osexec.CommandContext(ctx, cmd[0], cmd[1:]...)
+		c.Env = env
+		err := c.Run()
+		var exitErr *osexec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode(), nil, nil
+		}
+		return 0, nil, err
+	}
+}
+
+func TestInternalCheckUDP(t *testing.T) {
+	t.Run("listening", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("the check reads /proc/net/udp")
+		}
+
+		conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		port := network.MustParsePort(fmt.Sprintf("%d/udp", conn.LocalAddr().(*net.UDPAddr).Port))
+
+		target := newRunningMockTarget()
+		target.ExecImpl = runLocally("PATH=/usr/bin:/bin")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		require.NoError(t, internalCheck(ctx, port, target, 20*time.Millisecond))
+	})
+
+	t.Run("no-grep-in-container", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("needs /bin/sh")
+		}
+
+		target := newRunningMockTarget()
+		target.ExecImpl = runLocally("PATH=" + t.TempDir())
+
+		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+		defer cancel()
+
+		err := internalCheck(ctx, network.MustParsePort("53/udp"), target, 20*time.Millisecond)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+}
+
+func TestDetectInternalPortPrefersTCP(t *testing.T) {
+	target := &MockStrategyTarget{
+		InspectImpl: func(_ context.Context) (*container.InspectResponse, error) {
+			return &container.InspectResponse{
+				NetworkSettings: &container.NetworkSettings{
+					Ports: network.PortMap{
+						network.MustParsePort("53/tcp"): nil,
+						network.MustParsePort("53/udp"): nil,
+					},
+				},
+			}, nil
+		},
+	}
+
+	// Map order is random, so a single call could pass by luck.
+	for range 100 {
+		port, err := ForExposedPort().detectInternalPort(context.Background(), target)
+		require.NoError(t, err)
+		require.Equal(t, "53/tcp", port.String())
 	}
 }

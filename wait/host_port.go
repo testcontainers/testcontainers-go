@@ -137,6 +137,7 @@ func (hp *HostPortStrategy) String() string {
 }
 
 // detectInternalPort returns the lowest internal port that is currently bound.
+// If that port is exposed for both TCP and UDP, TCP is returned.
 // If no internal port is found, it returns the zero nat.Port value which
 // can be checked against an empty string.
 func (hp *HostPortStrategy) detectInternalPort(ctx context.Context, target StrategyTarget) (network.Port, error) {
@@ -147,7 +148,8 @@ func (hp *HostPortStrategy) detectInternalPort(ctx context.Context, target Strat
 	}
 
 	for port := range inspect.NetworkSettings.Ports {
-		if internalPort.IsZero() || port.Num() < internalPort.Num() {
+		if internalPort.IsZero() || port.Num() < internalPort.Num() ||
+			(port.Num() == internalPort.Num() && port.Proto() == network.TCP) {
 			internalPort = port
 		}
 	}
@@ -297,7 +299,7 @@ func isRetryableDialErr(ctx context.Context, err error) bool {
 }
 
 func internalCheck(ctx context.Context, internalPort network.Port, target StrategyTarget, waitInterval time.Duration) error {
-	command := buildInternalCheckCommand(internalPort.Num())
+	command := buildInternalCheckCommand(internalPort)
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -330,12 +332,18 @@ func internalCheck(ctx context.Context, internalPort network.Port, target Strate
 	}
 }
 
-func buildInternalCheckCommand(internalPort uint16) string {
+func buildInternalCheckCommand(internalPort network.Port) string {
+	port := internalPort.Num()
+	if internalPort.Proto() == network.UDP {
+		// Without grep the pipeline exits with 127, which internalCheck takes for a missing shell.
+		return fmt.Sprintf(`cat /proc/net/udp* | awk '{print $2}' | grep -i :%04x || exit 1`, port)
+	}
+
 	command := `(
 					cat /proc/net/tcp* | awk '{print $2}' | grep -i :%04x ||
 					nc -vz -w 1 localhost %d ||
 					/bin/sh -c '</dev/tcp/localhost/%d'
 				)
 				`
-	return "true && " + fmt.Sprintf(command, internalPort, internalPort, internalPort)
+	return "true && " + fmt.Sprintf(command, port, port, port)
 }
