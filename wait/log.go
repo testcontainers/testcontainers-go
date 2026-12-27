@@ -42,17 +42,8 @@ type LogStrategy struct {
 	Occurrence   int
 	PollInterval time.Duration
 
-	// check is the function that will be called to check if the log entry is present.
-	check func([]byte) error
-
 	// submatchCallback is a callback that will be called with the sub matches of the regexp.
 	submatchCallback func(pattern string, matches [][][]byte) error
-
-	// re is the optional compiled regexp.
-	re *regexp.Regexp
-
-	// log byte slice version of [LogStrategy.Log] used for count checks.
-	log []byte
 }
 
 // NewLogStrategy constructs with polling interval of 100 milliseconds and startup timeout of 60 seconds by default
@@ -145,16 +136,18 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 		timeout = *ws.timeout
 	}
 
+	// The matcher is built per call, so a strategy shared by concurrent callers is not written to.
+	var check func([]byte) error
 	switch {
 	case ws.submatchCallback != nil:
-		ws.re = regexp.MustCompile(ws.Log)
-		ws.check = ws.checkSubmatch
+		re := regexp.MustCompile(ws.Log)
+		check = func(b []byte) error { return ws.checkSubmatch(re, b) }
 	case ws.IsRegexp:
-		ws.re = regexp.MustCompile(ws.Log)
-		ws.check = ws.checkRegexp
+		re := regexp.MustCompile(ws.Log)
+		check = func(b []byte) error { return ws.checkRegexp(re, b) }
 	default:
-		ws.log = []byte(ws.Log)
-		ws.check = ws.checkCount
+		log := []byte(ws.Log)
+		check = func(b []byte) error { return ws.checkCount(log, b) }
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -196,7 +189,7 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 				return checkErr
 			}
 
-			if err := ws.check(b); err != nil {
+			if err := check(b); err != nil {
 				var errPermanent *PermanentError
 				if errors.As(err, &errPermanent) {
 					return err
@@ -214,8 +207,8 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 }
 
 // checkCount checks if the log entry is present in the logs using a string count.
-func (ws *LogStrategy) checkCount(b []byte) error {
-	if count := bytes.Count(b, ws.log); count < ws.Occurrence {
+func (ws *LogStrategy) checkCount(log, b []byte) error {
+	if count := bytes.Count(b, log); count < ws.Occurrence {
 		return fmt.Errorf("%q matched %d times, expected %d", ws.Log, count, ws.Occurrence)
 	}
 
@@ -223,8 +216,8 @@ func (ws *LogStrategy) checkCount(b []byte) error {
 }
 
 // checkRegexp checks if the log entry is present in the logs using a regexp count.
-func (ws *LogStrategy) checkRegexp(b []byte) error {
-	if matches := ws.re.FindAll(b, -1); len(matches) < ws.Occurrence {
+func (ws *LogStrategy) checkRegexp(re *regexp.Regexp, b []byte) error {
+	if matches := re.FindAll(b, -1); len(matches) < ws.Occurrence {
 		return fmt.Errorf("`%s` matched %d times, expected %d", ws.Log, len(matches), ws.Occurrence)
 	}
 
@@ -232,6 +225,6 @@ func (ws *LogStrategy) checkRegexp(b []byte) error {
 }
 
 // checkSubmatch checks if the log entry is present in the logs using a regexp sub match callback.
-func (ws *LogStrategy) checkSubmatch(b []byte) error {
-	return ws.submatchCallback(ws.Log, ws.re.FindAllSubmatch(b, -1))
+func (ws *LogStrategy) checkSubmatch(re *regexp.Regexp, b []byte) error {
+	return ws.submatchCallback(ws.Log, re.FindAllSubmatch(b, -1))
 }
