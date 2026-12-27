@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -331,4 +332,35 @@ func TestWaitForLogRetriesLogsErrorOnRunningContainer(t *testing.T) {
 // readCloser returns an io.ReadCloser that reads from s.
 func readCloser(s string) io.ReadCloser {
 	return io.NopCloser(strings.NewReader(s))
+}
+
+// TestLogStrategyConcurrentReuse checks that one strategy can be waited on by several goroutines at once.
+func TestLogStrategyConcurrentReuse(t *testing.T) {
+	strategies := map[string]*wait.LogStrategy{
+		"plain":    wait.ForLog("ready"),
+		"regexp":   wait.ForLog("re+ady").AsRegexp(),
+		"submatch": wait.ForLog("(re)ady").Submatch(func(_ string, matches [][][]byte) error { return nil }),
+	}
+
+	for name, strategy := range strategies {
+		t.Run(name, func(t *testing.T) {
+			strategy = strategy.WithPollInterval(time.Millisecond).WithStartupTimeout(logTimeout)
+
+			var wg sync.WaitGroup
+			errs := make(chan error, 4)
+			for range 4 {
+				wg.Go(func() {
+					errs <- strategy.WaitUntilReady(t.Context(), wait.NopStrategyTarget{
+						ReaderCloser: io.NopCloser(strings.NewReader("ready")),
+					})
+				})
+			}
+			wg.Wait()
+			close(errs)
+
+			for err := range errs {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
