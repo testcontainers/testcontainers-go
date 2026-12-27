@@ -85,7 +85,7 @@ func (ws *ExitStrategy) WaitUntilReady(ctx context.Context, target StrategyTarge
 				return nil
 			}
 			if state.Running {
-				time.Sleep(ws.PollInterval)
+				sleep(ctx, ws.PollInterval)
 				continue
 			}
 			return nil

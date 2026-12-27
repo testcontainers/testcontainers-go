@@ -56,6 +56,17 @@ func checkState(state *container.State) error {
 	}
 }
 
+// sleep waits for d, or until ctx is done if that happens first.
+func sleep(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+}
+
 func defaultStartupTimeout() time.Duration {
 	return 60 * time.Second
 }

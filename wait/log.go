@@ -176,7 +176,7 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 					return errors.Join(checkErr, fmt.Errorf("get logs: %w", err))
 				}
 
-				time.Sleep(ws.PollInterval)
+				sleep(ctx, ws.PollInterval)
 				continue
 			}
 
@@ -187,7 +187,7 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 					return errors.Join(checkErr, fmt.Errorf("read logs: %w", err))
 				}
 
-				time.Sleep(ws.PollInterval)
+				sleep(ctx, ws.PollInterval)
 				continue
 			}
 
@@ -204,7 +204,7 @@ func (ws *LogStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 
 				lastError = err
 				lastLen = len(b)
-				time.Sleep(ws.PollInterval)
+				sleep(ctx, ws.PollInterval)
 				continue
 			}
 

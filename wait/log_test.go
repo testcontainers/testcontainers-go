@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -331,4 +332,33 @@ func TestWaitForLogRetriesLogsErrorOnRunningContainer(t *testing.T) {
 // readCloser returns an io.ReadCloser that reads from s.
 func readCloser(s string) io.ReadCloser {
 	return io.NopCloser(strings.NewReader(s))
+}
+
+// TestWaitForLogStopsAtTimeout checks that a poll interval longer than the timeout does not
+// delay the return.
+func TestWaitForLogStopsAtTimeout(t *testing.T) {
+	logs := map[string]func() (io.ReadCloser, error){
+		"no-match":   func() (io.ReadCloser, error) { return readCloser("not yet"), nil },
+		"logs-error": func() (io.ReadCloser, error) { return nil, errors.New("not available") },
+		"read-error": func() (io.ReadCloser, error) { return io.NopCloser(iotest.ErrReader(errors.New("broken"))), nil },
+	}
+
+	for name, result := range logs {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				target := newMockStrategyTarget(t)
+				target.EXPECT().State(anyContext).Return(&container.State{Running: true}, nil)
+				target.EXPECT().Logs(anyContext).Return(result())
+
+				start := time.Now()
+				err := wait.NewLogStrategy("docker").
+					WithPollInterval(time.Hour).
+					WithStartupTimeout(time.Second).
+					WaitUntilReady(context.Background(), target)
+
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, time.Second, time.Since(start))
+			})
+		})
+	}
 }
