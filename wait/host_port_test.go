@@ -154,6 +154,25 @@ func TestWaitForMappedPortSucceeds(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestHostPortStrategyDetectInternalPortMissingNetworkSettings(t *testing.T) {
+	for name, inspect := range map[string]*container.InspectResponse{
+		"nil inspect response": nil,
+		"nil network settings": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			target := &MockStrategyTarget{
+				InspectImpl: func(context.Context) (*container.InspectResponse, error) {
+					return inspect, nil
+				},
+			}
+
+			port, err := ForExposedPort().detectInternalPort(t.Context(), target)
+			require.NoError(t, err)
+			require.True(t, port.IsZero())
+		})
+	}
+}
+
 func TestWaitForExposedPortSkipChecksSucceeds(t *testing.T) {
 	listener, err := net.Listen("tcp", "localhost:0")
 	require.NoError(t, err)
