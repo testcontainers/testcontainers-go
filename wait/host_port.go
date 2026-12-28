@@ -146,6 +146,11 @@ func (hp *HostPortStrategy) detectInternalPort(ctx context.Context, target Strat
 		return internalPort, fmt.Errorf("inspect: %w", err)
 	}
 
+	if inspect == nil || inspect.NetworkSettings == nil {
+		// No port is available yet. Let WaitUntilReady retry.
+		return internalPort, nil
+	}
+
 	for port := range inspect.NetworkSettings.Ports {
 		if internalPort.IsZero() || port.Num() < internalPort.Num() {
 			internalPort = port
