@@ -8,8 +8,8 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"slices"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +228,31 @@ func TestForCert_invalidFileFailsAtOnce(t *testing.T) {
 				WithPollInterval(time.Millisecond)
 
 			require.ErrorContains(t, strategy.WaitUntilReady(context.Background(), target), "invalid CA cert file")
+		})
+	}
+}
+
+func TestForCert_invalidCertWhileKeyIsPartial(t *testing.T) {
+	invalid := map[string]string{
+		"not-pem":   "not a certificate",
+		"bad-bytes": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+	}
+
+	for name, content := range invalid {
+		t.Run(name, func(t *testing.T) {
+			target := newRunningTarget()
+			target.EXPECT().CopyFileFromContainer(anyContext, clientCertFilename).
+				Return(io.NopCloser(strings.NewReader(content)), nil).Once()
+			target.EXPECT().CopyFileFromContainer(anyContext, clientKeyFilename).
+				RunAndReturn(func(context.Context, string) (io.ReadCloser, error) {
+					return io.NopCloser(strings.NewReader("")), nil
+				}).Maybe()
+
+			strategy := wait.ForTLSCert(clientCertFilename, clientKeyFilename).
+				WithStartupTimeout(10 * time.Second).
+				WithPollInterval(time.Millisecond)
+
+			require.ErrorContains(t, strategy.WaitUntilReady(context.Background(), target), "invalid certificate cert")
 		})
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -169,6 +171,12 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 					return fmt.Errorf("incomplete certificate cert %q: %w", ws.certFiles.certPEMFile, errdefs.ErrNotFound)
 				}
 
+				// Checked here so that a wrong certificate is reported
+				// while the key file is still being written.
+				if err := checkCertificate(certPEMBlock); err != nil {
+					return fmt.Errorf("invalid certificate cert %q: %w", ws.certFiles.certPEMFile, err)
+				}
+
 				return nil
 			}).WithPollInterval(ws.pollInterval),
 			ForFile(ws.certFiles.keyPEMFile).WithMatcher(func(r io.Reader) error {
@@ -199,6 +207,24 @@ func (ws *TLSStrategy) WaitUntilReady(ctx context.Context, target StrategyTarget
 	}
 
 	return strategy.WaitUntilReady(ctx, target)
+}
+
+// checkCertificate parses the first certificate of data, the leaf which
+// [tls.X509KeyPair] reads.
+func checkCertificate(data []byte) error {
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			return errors.New("no certificate found")
+		}
+
+		if block.Type == "CERTIFICATE" {
+			_, err := x509.ParseCertificate(block.Bytes)
+			return err
+		}
+
+		data = rest
+	}
 }
 
 // incompletePEM reports whether data looks like a PEM file which is still being
