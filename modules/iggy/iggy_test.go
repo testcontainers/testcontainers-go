@@ -1,6 +1,8 @@
 package iggy_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -51,8 +53,9 @@ func TestRun(t *testing.T) {
 
 func login(t *testing.T, endpoint, username, password string) int {
 	t.Helper()
-	body := strings.NewReader(`{"username":"` + username + `","password":"` + password + `"}`)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint+"/users/login", body)
+	body, err := json.Marshal(map[string]string{"username": username, "password": password})
+	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, endpoint+"/users/login", bytes.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
