@@ -40,7 +40,7 @@ func Run(ctx context.Context, opts ...testcontainers.ContainerCustomizer) (*Cont
 - `testcontainers.ContainerCustomizer`, a variadic argument for passing options.
 
 !!! info
-    This function will use the default `socat` image under the hood. Please refer to the [socat module](../socat.md) for more information.
+    This function will use the default `socat` image under the hood. Please refer to the [socat module](./socat.md) for more information.
 
 #### Image
 
