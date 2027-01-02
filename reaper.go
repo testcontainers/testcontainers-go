@@ -68,6 +68,9 @@ var (
 	// reaperConnectTimeout bounds connecting to a reaper and its handshake.
 	reaperConnectTimeout = 5 * time.Second
 
+	// reaperRetryTimeout is how long the spawner retries for before giving up.
+	reaperRetryTimeout = 20 * time.Second
+
 	// backgroundLogger is what a reaper run that outlives its caller logs to.
 	// It's captured at package initialisation, so it can't be a test logger.
 	backgroundLogger = log.Default()
@@ -137,6 +140,9 @@ type reaperSpawner struct {
 	// for it to be ready.
 	readyTimeout time.Duration
 
+	// retryTimeout is how long to retry for before giving up.
+	retryTimeout time.Duration
+
 	// waitStrategy returns the wait strategy for a reaper container of
 	// sessionID, giving up after readyTimeout, which keeps the connection it
 	// was acknowledged on in conn.
@@ -150,6 +156,7 @@ func newReaperSpawner() *reaperSpawner {
 		cleanupTimeout:     reaperCleanupTimeout,
 		detachedLogger:     backgroundLogger,
 		readyTimeout:       reaperReadyTimeout,
+		retryTimeout:       reaperRetryTimeout,
 	}
 	r.waitStrategy = r.defaultWaitStrategy
 
@@ -170,11 +177,11 @@ func (r *reaperSpawner) port() network.Port {
 }
 
 // retryOptions returns the retry options for the reaper spawner.
-// It will take at most 20 seconds, doing each attempt every 100ms - 250ms.
+// It stops retrying after the retry timeout, doing each attempt every 100ms - 250ms.
 func (r *reaperSpawner) retryOptions() []backoff.RetryOption {
 	return []backoff.RetryOption{
 		backoff.WithBackOff(r.backoff()),
-		backoff.WithMaxElapsedTime(time.Second * 20),
+		backoff.WithMaxElapsedTime(r.retryTimeout),
 	}
 }
 
@@ -460,7 +467,15 @@ func (r *reaperSpawner) reaper(ctx context.Context, sessionID string, provider R
 	r.mtx.Lock()
 	defer r.mtx.Unlock()
 
-	return retry(ctx, r.retryLocked(ctx, sessionID, provider), r.retryOptions()...)
+	reaper, err := retry(ctx, r.retryLocked(ctx, sessionID, provider), r.retryOptions()...)
+	if err != nil && createContainerFailDueToNameConflictRegex.MatchString(err.Error()) {
+		// Another test process created the reaper first, but there was no time
+		// left to look it up, e.g. as pulling the image took longer than the
+		// retry timeout. Retry once more, to reuse that reaper.
+		return retry(ctx, r.retryLocked(ctx, sessionID, provider), r.retryOptions()...)
+	}
+
+	return reaper, err
 }
 
 // retryLocked returns a function that can be used to create or reuse a reaper container.

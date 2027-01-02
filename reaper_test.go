@@ -926,6 +926,72 @@ func Test_NewReaperConnectsOnce(t *testing.T) {
 	require.Equal(t, 1, strings.Count(string(out), `msg="client connected"`), "the reaper should only be connected to once:\n%s", out)
 }
 
+// beforeCreateClient is an APIClient that calls before once, before it creates
+// its first container.
+type beforeCreateClient struct {
+	client.APIClient
+	once   sync.Once
+	before func()
+}
+
+func (c *beforeCreateClient) ContainerCreate(ctx context.Context, options client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	c.once.Do(c.before)
+
+	return c.APIClient.ContainerCreate(ctx, options)
+}
+
+// Test_ReaperReusedAfterLateNameConflict tests that a reaper that another test
+// process created first is reused, even if the retry timeout has passed by the
+// time its name conflicts, e.g. as pulling the image was slow.
+func Test_ReaperReusedAfterLateNameConflict(t *testing.T) {
+	reaperDisable(t, false)
+
+	SkipIfProviderIsNotHealthy(t)
+
+	// Each provider and spawner stands for a test process.
+	firstProvider, err := NewDockerProvider()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, firstProvider.Close()) })
+
+	provider, err := NewDockerProvider()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, provider.Close()) })
+
+	sessionID := testSessionID + "-late-name-conflict"
+	t.Cleanup(func() {
+		_, err := firstProvider.Client().ContainerRemove(context.Background(), reaperContainerNameFromSessionID(sessionID), client.ContainerRemoveOptions{Force: true})
+		require.True(t, isCleanupSafe(err), "remove reaper: %v", err)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*60)
+	defer cancel()
+	ctx = context.WithValue(ctx, core.DockerHostContextKey, provider.host)
+
+	spawner := newReaperSpawner()
+	spawner.retryTimeout = 2 * time.Second
+
+	firstSpawner := newReaperSpawner()
+	var first *Reaper
+	var firstErr error
+	provider.SetClient(&beforeCreateClient{
+		APIClient: provider.Client(),
+		before: func() {
+			first, firstErr = firstSpawner.reaper(ctx, sessionID, firstProvider)
+			time.Sleep(spawner.retryTimeout)
+		},
+	})
+
+	reaper, err := spawner.reaper(ctx, sessionID, provider)
+	cleanupReaper(t, reaper, spawner)
+	if first != nil {
+		// Closed first, as ryuk waits for its clients before it stops.
+		t.Cleanup(first.close)
+	}
+	require.NoError(t, firstErr, "creating the first Reaper should not error")
+	require.NoError(t, err, "the first Reaper should be reused")
+	require.Equal(t, first.container.GetContainerID(), reaper.container.GetContainerID(), "expecting the same container ID")
+}
+
 // hidePortsOnce is an APIClient that reports no published ports for the first
 // reaper container it inspects, like Docker in docker/desktop-feedback#338.
 type hidePortsOnce struct {
@@ -1803,6 +1869,7 @@ func Test_NewReaperSpawner(t *testing.T) {
 			require.Equal(t, defaultReaperCreatedGracePeriod, s.createdGracePeriod)
 			require.Equal(t, reaperCleanupTimeout, s.cleanupTimeout)
 			require.Equal(t, reaperReadyTimeout, s.readyTimeout)
+			require.Equal(t, reaperRetryTimeout, s.retryTimeout)
 			conn := &reaperConn{}
 			require.Equal(t, s.defaultWaitStrategy(testSessionID, conn), s.waitStrategy(testSessionID, conn))
 			require.Equal(t, backgroundLogger, s.detachedLogger)
